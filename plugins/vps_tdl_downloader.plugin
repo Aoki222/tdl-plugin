@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.2.1"
+__version__ = "2.2.2"
 __min_version__ = "11.12.0"
 
 import json
@@ -491,7 +491,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     restored_any = True
             if restored_any:
                 try:
-                    BulletinHelper.show_info("已自动恢复您的 VPS 配置与本地标签库")
+                    run_on_ui_thread(lambda: BulletinHelper.show_info("已自动恢复您的 VPS 配置与本地标签库"))
                 except Exception:
                     pass
         except Exception:
@@ -720,12 +720,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     pass
 
                 def on_hdr_click(_v):
-                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
+                    try:
+                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
+                    except Exception as e:
+                        BulletinHelper.show_error(f"打开工作台失败: {e}")
 
                 def on_hdr_long(_v):
-                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
+                    try:
+                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                        self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
+                    except Exception as e:
+                        BulletinHelper.show_error(f"打开工作台失败: {e}")
 
                 item_view.setOnClickListener(OnClickListener(on_hdr_click))
                 item_view.setOnLongClickListener(SimpleLongClickListener(on_hdr_long))
@@ -752,6 +758,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                 # Native 42dp circular surface matching Theme.key_chat_goDownButton + hairline border + ripple
                 btn_frame = FrameLayout(ctx)
+                btn_frame.setClickable(True)
+                btn_frame.setFocusable(True)
                 try:
                     ripple = Theme.createSimpleSelectorCircleDrawable(
                         dp(42), colors["go_down_bg"], colors["go_down_pressed"]
@@ -770,6 +778,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 icon_id = self._resolve_drawable_id(ctx, ["msg_download", "msg_archive", "msg_save"])
                 if icon_id != 0:
                     iv = ImageView(ctx)
+                    iv.setClickable(False)
+                    iv.setFocusable(False)
                     iv.setImageResource(icon_id)
                     iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
                     iv.setColorFilter(PorterDuffColorFilter(colors["go_down_icon"], PorterDuff.Mode.SRC_IN))
@@ -811,12 +821,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 wrap.addView(dot, dot_lp)
 
                 def on_fab_click(_v):
-                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
+                    try:
+                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
+                    except Exception as e:
+                        BulletinHelper.show_error(f"打开工作台失败: {e}")
 
                 def on_fab_long(_v):
-                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
+                    try:
+                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                        self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
+                    except Exception as e:
+                        BulletinHelper.show_error(f"打开工作台失败: {e}")
 
                 btn_frame.setOnClickListener(OnClickListener(on_fab_click))
                 btn_frame.setOnLongClickListener(SimpleLongClickListener(on_fab_long))
@@ -875,17 +891,26 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         except Exception:
             return 8
 
-    def _api_request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], str]:
+    def _api_request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[Dict[str, Any]] = None,
+        read_timeout: float = 0.0,
+    ) -> Tuple[Dict[str, Any], str]:
         primary = str(self.get_setting("primary_url", "")).strip().rstrip("/")
         fallback = str(self.get_setting("fallback_url", "")).strip().rstrip("/")
         token = str(self.get_setting("api_token", "")).strip()
         self._backup_settings_to_disk()
 
+        t_primary = read_timeout if read_timeout > 0 else 2.5
+        t_fallback = (read_timeout + 5.0) if read_timeout > 0 else 6.0
+
         endpoints = []
         if primary:
-            endpoints.append((primary, "Tailscale 内网", 2.2))
+            endpoints.append((primary, "Tailscale 内网", t_primary))
         if fallback and fallback != primary:
-            endpoints.append((fallback, "公网备用", 6.0))
+            endpoints.append((fallback, "公网备用", t_fallback))
         if not endpoints:
             raise RuntimeError("请先在插件设置中填写 VPS 地址")
 
@@ -1461,9 +1486,19 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
     def _show_single_download_sheet(self, item: Dict[str, Any], msg_tags: List[str]):
         def _build():
-            activity = self._get_activity()
-            if activity is None:
-                return
+            try:
+                activity = self._get_activity()
+                if activity is None:
+                    BulletinHelper.show_error("未找到当前页面 Activity")
+                    return
+                self._build_single_sheet_inner(activity, item, msg_tags)
+            except Exception as e:
+                BulletinHelper.show_error(f"弹窗渲染异常: {e}")
+
+        run_on_ui_thread(_build)
+
+    def _build_single_sheet_inner(self, activity, item: Dict[str, Any], msg_tags: List[str]):
+        if True:
             colors = get_theme_colors()
             sheet = BottomSheet(activity, True)
 
@@ -1566,15 +1601,23 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             # Background sync: if VPS has newer folders/tags, refresh silently
             self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
 
-        run_on_ui_thread(_build)
-
     # ==================== 4-in-1 Workbench BottomSheet ====================
 
     def _show_workbench_sheet(self, chat_id: int, chat_title: str, initial_tab: int = 0, prefill_query: str = ""):
         def _build():
-            activity = self._get_activity()
-            if activity is None:
-                return
+            try:
+                activity = self._get_activity()
+                if activity is None:
+                    BulletinHelper.show_error("未找到当前页面 Activity")
+                    return
+                self._build_workbench_sheet_inner(activity, chat_id, chat_title, initial_tab, prefill_query)
+            except Exception as e:
+                BulletinHelper.show_error(f"工作台渲染异常: {e}")
+
+        run_on_ui_thread(_build)
+
+    def _build_workbench_sheet_inner(self, activity, chat_id: int, chat_title: str, initial_tab: int = 0, prefill_query: str = ""):
+        if True:
             colors = get_theme_colors()
             sheet = BottomSheet(activity, True)
 
@@ -1668,8 +1711,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             scroll.addView(root)
             sheet.setCustomView(scroll)
             sheet.show()
-
-        run_on_ui_thread(_build)
 
     def _build_tab_batch(self, ctx, colors, sheet, chat_id: int, chat_title: str, prefill_query: str = ""):
         box = LinearLayout(ctx)
@@ -1968,6 +2009,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             "scan_limit": state["scan_limit"],
                             "refresh": force_refresh,
                         },
+                        read_timeout=35.0,
                     )
                     items = res.get("items") or []
                     ch_tags = res.get("channel_tags") or []
