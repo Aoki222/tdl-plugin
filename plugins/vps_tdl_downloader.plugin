@@ -2,11 +2,12 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 __min_version__ = "11.12.0"
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -168,6 +169,24 @@ def merge_unique(primary: List[str], secondary: List[str]) -> List[str]:
             seen.add(k)
             out.append(item)
     return out
+
+
+def format_size_bytes(size: int) -> str:
+    val = float(max(0, size or 0))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if unit == "TB" or val < 1024:
+            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return "0 B"
+
+
+def format_short_date(ts: int) -> str:
+    if not ts:
+        return ""
+    try:
+        return time.strftime("%m-%d", time.localtime(int(ts)))
+    except Exception:
+        return ""
 
 
 class SimpleTextWatcher(dynamic_proxy(TextWatcher)):
@@ -545,7 +564,32 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 pass
         return 0
 
-    def _extract_chat_meta_from_activity(self, chat_activity) -> Tuple[int, str]:
+    def _extract_native_search_query(self, chat_activity) -> str:
+        """Read active native Telegram 🔍 search bar query from ChatActivity if open."""
+        if chat_activity is None:
+            return ""
+        try:
+            si = getattr(chat_activity, "searchItem", None)
+            if si is not None:
+                sf = si.getSearchField()
+                if sf is not None:
+                    txt = str(sf.getText().toString()).strip()
+                    if txt:
+                        return txt
+        except Exception:
+            pass
+        for attr in ("lastSearchQuery", "searchQuery"):
+            try:
+                val = getattr(chat_activity, attr, None)
+                if val:
+                    s = str(val).strip()
+                    if s:
+                        return s
+            except Exception:
+                pass
+        return ""
+
+    def _extract_chat_meta_from_activity(self, chat_activity) -> Tuple[int, str, str]:
         cid, title = 0, ""
         try:
             did = int(chat_activity.getDialogId())
@@ -558,7 +602,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 title = str(getattr(ch, "title", "") or "")
         except Exception:
             pass
-        return cid, (title or (f"频道 {cid}" if cid else "全局工作台"))
+        query = self._extract_native_search_query(chat_activity)
+        return cid, (title or (f"频道 {cid}" if cid else "全局工作台")), query
 
     def _attach_header_btn_to_chat(self, chat_activity):
         """Inject a native Telegram ActionBar icon right next to the top-right overflow menu."""
@@ -589,12 +634,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     pass
 
                 def on_hdr_click(_v):
-                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=0)
+                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
 
                 def on_hdr_long(_v):
-                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2))
+                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
 
                 item_view.setOnClickListener(OnClickListener(on_hdr_click))
                 item_view.setOnLongClickListener(SimpleLongClickListener(on_hdr_long))
@@ -680,12 +725,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 wrap.addView(dot, dot_lp)
 
                 def on_fab_click(_v):
-                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=0)
+                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
 
                 def on_fab_long(_v):
-                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
-                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2))
+                    cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
 
                 btn_frame.setOnClickListener(OnClickListener(on_fab_click))
                 btn_frame.setOnLongClickListener(SimpleLongClickListener(on_fab_long))
@@ -901,7 +946,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
     def on_open_workbench_from_chat(self, context: Dict[str, Any]):
         cid, title, _ = self._extract_chat_id(context)
-        self._show_workbench_sheet(cid, title, initial_tab=0)
+        q = self._extract_native_search_query(context.get("fragment") or get_last_fragment())
+        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
 
     def on_open_workbench_global(self, context: Dict[str, Any]):
         initial = 1 if self.basket else 2
@@ -1437,7 +1483,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
     # ==================== 4-in-1 Workbench BottomSheet ====================
 
-    def _show_workbench_sheet(self, chat_id: int, chat_title: str, initial_tab: int = 0):
+    def _show_workbench_sheet(self, chat_id: int, chat_title: str, initial_tab: int = 0, prefill_query: str = ""):
         def _build():
             activity = self._get_activity()
             if activity is None:
@@ -1502,7 +1548,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     tv.setTextColor(colors["accent_text"] if is_sel else colors["subtext"])
                 content_host.removeAllViews()
                 if idx == 0:
-                    content_host.addView(self._build_tab_batch(activity, colors, sheet, chat_id, chat_title))
+                    content_host.addView(self._build_tab_batch(activity, colors, sheet, chat_id, chat_title, prefill_query))
                 elif idx == 1:
                     content_host.addView(self._build_tab_basket(activity, colors, sheet))
                 elif idx == 2:
@@ -1538,13 +1584,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_ui_thread(_build)
 
-    def _build_tab_batch(self, ctx, colors, sheet, chat_id: int, chat_title: str):
+    def _build_tab_batch(self, ctx, colors, sheet, chat_id: int, chat_title: str, prefill_query: str = ""):
         box = LinearLayout(ctx)
         box.setOrientation(LinearLayout.VERTICAL)
 
         if chat_id == 0:
             tip = TextView(ctx)
-            tip.setText("请先进入任意频道或群组，再打开「批量/索引」下载整个频道或按关键词检索。")
+            tip.setText("请先进入任意频道或群组，再打开「批量/索引」预览搜索结果或全量下载。")
             tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
             tip.setTextColor(colors["subtext"])
             tip.setPadding(dp(6), dp(20), dp(6), dp(20))
@@ -1552,44 +1598,137 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             return box
 
         sub = TextView(ctx)
-        sub.setText(f"当前目标：{chat_title} (ID: {chat_id})")
+        sub.setText(f"当前频道：{chat_title} (ID: {chat_id})")
         sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
         sub.setTextColor(colors["subtext"])
         box.addView(sub)
 
-        box.addView(self._make_section_label(ctx, colors, "检索关键词（留空 = 下载整个频道）", top_dp=8, bottom_dp=4))
-        kw_input = self._make_edit_text(ctx, colors, "留空全频道，或输入 #肉丝 / 关键词")
-        box.addView(kw_input)
+        if prefill_query:
+            link_banner = TextView(ctx)
+            link_banner.setText(f"🔗 已自动联动原生搜索词：「{prefill_query}」")
+            link_banner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+            link_banner.setTypeface(Typeface.DEFAULT_BOLD)
+            link_banner.setTextColor(colors["green_text"])
+            link_banner.setBackground(make_round_bg(colors["green_bg"], 9))
+            link_banner.setPadding(dp(10), dp(6), dp(10), dp(6))
+            lblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lblp.topMargin = dp(6)
+            box.addView(link_banner, lblp)
 
-        state = {"media_type": self._get_media_type_key(), "count": 20}
-        box.addView(self._make_section_label(ctx, colors, "媒体类型 & 数量", top_dp=10, bottom_dp=5))
+        # Search bar row: [input] [🔍 检索] [🔄]
+        box.addView(self._make_section_label(ctx, colors, "关键词 / #标签检索（留空 = 浏览全部）", top_dp=8, bottom_dp=4))
+        search_row = LinearLayout(ctx)
+        search_row.setOrientation(LinearLayout.HORIZONTAL)
+        search_row.setGravity(Gravity.CENTER_VERTICAL)
+
+        kw_input = self._make_edit_text(ctx, colors, "输入 #标签/关键词，或留空点检索", prefill_query)
+        kw_input.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+        search_row.addView(kw_input)
+
+        search_btn = TextView(ctx)
+        search_btn.setText("检索")
+        search_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        search_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        search_btn.setTextColor(colors["accent_text"])
+        search_btn.setBackground(make_round_bg(colors["accent"], 10))
+        search_btn.setPadding(dp(12), dp(9), dp(12), dp(9))
+        sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        sblp.leftMargin = dp(6)
+        search_row.addView(search_btn, sblp)
+
+        refresh_btn = TextView(ctx)
+        refresh_btn.setText("🔄")
+        refresh_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+        refresh_btn.setTextColor(colors["text"])
+        refresh_btn.setBackground(make_round_bg(colors["card"], 10))
+        refresh_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
+        rblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        rblp.leftMargin = dp(5)
+        search_row.addView(refresh_btn, rblp)
+        box.addView(search_row)
+
+        state = {
+            "media_type": self._get_media_type_key(),
+            "scan_limit": 1500,
+            "items": [],
+            "selected_ids": set(),
+            "preview_loaded": False,
+            "visible_cap": 30,
+        }
+
+        # Media type & scan range
+        box.addView(self._make_section_label(ctx, colors, "媒体类型 & 扫描范围", top_dp=9, bottom_dp=4))
         box.addView(
             self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
         )
-        c_row = self._build_pill_row(ctx, colors, COUNT_OPTIONS, state["count"], lambda v: state.__setitem__("count", v))
-        clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        clp.topMargin = dp(7)
-        box.addView(c_row, clp)
+        scan_row = self._build_pill_row(
+            ctx,
+            colors,
+            [(1500, "最近 1500 条（极速）"), (0, "全频道扫描")],
+            state["scan_limit"],
+            lambda v: state.__setitem__("scan_limit", v),
+        )
+        sclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        sclp.topMargin = dp(6)
+        box.addView(scan_row, sclp)
 
+        # Channel top #hashtags bar (populated after preview)
+        ch_tags_scroll = HorizontalScrollView(ctx)
+        ch_tags_scroll.setHorizontalScrollBarEnabled(False)
+        ch_tags_row = LinearLayout(ctx)
+        ch_tags_row.setOrientation(LinearLayout.HORIZONTAL)
+        ch_tags_scroll.addView(ch_tags_row)
+        ctlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        ctlp.topMargin = dp(8)
+        ch_tags_scroll.setVisibility(View.GONE)
+        box.addView(ch_tags_scroll, ctlp)
+
+        # Preview status + quick select toolbar
+        preview_status = TextView(ctx)
+        preview_status.setText("点击「检索」可先预览匹配列表与去重状态，再勾选下载")
+        preview_status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+        preview_status.setTextColor(colors["subtext"])
+        pslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        pslp.topMargin = dp(8)
+        box.addView(preview_status, pslp)
+
+        quick_sel_scroll = HorizontalScrollView(ctx)
+        quick_sel_scroll.setHorizontalScrollBarEnabled(False)
+        quick_sel_row = LinearLayout(ctx)
+        quick_sel_row.setOrientation(LinearLayout.HORIZONTAL)
+        quick_sel_scroll.addView(quick_sel_row)
+        qslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        qslp.topMargin = dp(6)
+        quick_sel_scroll.setVisibility(View.GONE)
+        box.addView(quick_sel_scroll, qslp)
+
+        # Checkable result list container
+        results_box = LinearLayout(ctx)
+        results_box.setOrientation(LinearLayout.VERTICAL)
+        rxlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        rxlp.topMargin = dp(6)
+        box.addView(results_box, rxlp)
+
+        # Folder + #Tag picker
         picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
             ctx, colors, self._get_last_folder(), self._get_last_tags(), []
         )
         plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        plp.topMargin = dp(6)
+        plp.topMargin = dp(8)
         box.addView(picker_view, plp)
 
         dedup_cb = CheckBox(ctx)
-        dedup_cb.setText(" 启用 SQLite 数据库查重（自动跳过已下载）")
+        dedup_cb.setText(" 启用 SQLite 数据库查重（跳过已下载）")
         dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
         dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
         dedup_cb.setTextColor(colors["text"])
         dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         dlp.topMargin = dp(8)
-        dlp.bottomMargin = dp(12)
+        dlp.bottomMargin = dp(10)
         box.addView(dedup_cb, dlp)
 
         cta = TextView(ctx)
-        cta.setText("开始检索并下载到 VPS")
+        cta.setText("直接按条件检索并下载")
         cta.setGravity(Gravity.CENTER)
         cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
         cta.setTypeface(Typeface.DEFAULT_BOLD)
@@ -1597,14 +1736,244 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         cta.setBackground(make_round_bg(colors["accent"], 14))
         cta.setPadding(dp(14), dp(12), dp(14), dp(12))
 
+        def update_cta_label():
+            if state["preview_loaded"]:
+                cnt = len(state["selected_ids"])
+                cta.setText(f"下载已选 {cnt} 条到 VPS" if cnt > 0 else "请至少勾选 1 条视频")
+            else:
+                cta.setText("直接按条件检索并下载")
+
+        def render_results():
+            results_box.removeAllViews()
+            items = state["items"]
+            if not items:
+                update_cta_label()
+                return
+
+            shown = items[: state["visible_cap"]]
+            for it in shown:
+                mid = int(it.get("msg_id") or 0)
+                downloaded = bool(it.get("downloaded"))
+                checked = mid in state["selected_ids"]
+
+                row = LinearLayout(ctx)
+                row.setOrientation(LinearLayout.HORIZONTAL)
+                row.setGravity(Gravity.CENTER_VERTICAL)
+                row.setBackground(make_round_bg(colors["card"], 10))
+                row.setPadding(dp(8), dp(7), dp(10), dp(7))
+                if downloaded:
+                    row.setAlpha(0.62)
+                rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                rlp.bottomMargin = dp(5)
+
+                cb = CheckBox(ctx)
+                cb.setChecked(checked)
+                row.addView(cb)
+
+                info = LinearLayout(ctx)
+                info.setOrientation(LinearLayout.VERTICAL)
+                info.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+
+                raw_title = (it.get("text") or "").replace("\n", " ").strip()
+                fname = str(it.get("file_name") or "").strip()
+                headline = raw_title[:34] if raw_title else (fname[:34] if fname else f"媒体消息 #{mid}")
+                t1 = TextView(ctx)
+                t1.setText(headline)
+                t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                t1.setTypeface(Typeface.DEFAULT_BOLD)
+                t1.setTextColor(colors["text"])
+                t1.setSingleLine(True)
+                info.addView(t1)
+
+                meta_parts = [f"#{mid}"]
+                if it.get("size"):
+                    meta_parts.append(format_size_bytes(int(it["size"])))
+                if it.get("date"):
+                    meta_parts.append(format_short_date(int(it["date"])))
+                if downloaded:
+                    meta_parts.append("✓ 已下载")
+                t2 = TextView(ctx)
+                t2.setText(" · ".join(meta_parts))
+                t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                t2.setTextColor(colors["green_text"] if downloaded else colors["subtext"])
+                info.addView(t2)
+                row.addView(info)
+
+                def make_toggle(msg_id, checkbox):
+                    def _tog(_v):
+                        if msg_id in state["selected_ids"]:
+                            state["selected_ids"].discard(msg_id)
+                            checkbox.setChecked(False)
+                        else:
+                            state["selected_ids"].add(msg_id)
+                            checkbox.setChecked(True)
+                        update_cta_label()
+                    return OnClickListener(_tog)
+
+                tog_listener = make_toggle(mid, cb)
+                cb.setOnClickListener(tog_listener)
+                row.setOnClickListener(tog_listener)
+                results_box.addView(row, rlp)
+
+            if len(items) > state["visible_cap"]:
+                more_btn = TextView(ctx)
+                more_btn.setText(f"展开更多（已显示 {len(shown)} / 共 {len(items)} 条）")
+                more_btn.setGravity(Gravity.CENTER)
+                more_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+                more_btn.setTypeface(Typeface.DEFAULT_BOLD)
+                more_btn.setTextColor(colors["accent"])
+                more_btn.setPadding(dp(8), dp(8), dp(8), dp(8))
+
+                def on_more(_v):
+                    state["visible_cap"] += 40
+                    render_results()
+
+                more_btn.setOnClickListener(OnClickListener(on_more))
+                results_box.addView(more_btn)
+
+            update_cta_label()
+
+        def build_quick_select_bar():
+            quick_sel_row.removeAllViews()
+            actions = [
+                ("仅选新项", lambda: {int(x["msg_id"]) for x in state["items"] if not x.get("downloaded")}),
+                ("全选", lambda: {int(x["msg_id"]) for x in state["items"]}),
+                ("反选", lambda: {int(x["msg_id"]) for x in state["items"] if int(x["msg_id"]) not in state["selected_ids"]}),
+                ("前 10", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:10]}),
+                ("前 20", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:20]}),
+                ("前 50", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:50]}),
+            ]
+            for lbl, fn in actions:
+                pill = TextView(ctx)
+                pill.setText(lbl)
+                pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                pill.setTypeface(Typeface.DEFAULT_BOLD)
+                pill.setTextColor(colors["text"])
+                pill.setBackground(make_round_bg(colors["card"], 12))
+                pill.setPadding(dp(10), dp(5), dp(10), dp(5))
+                lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 0, dp(6), 0)
+                pill.setLayoutParams(lp)
+
+                def make_act(calc):
+                    def _c(_v):
+                        state["selected_ids"] = calc()
+                        render_results()
+                    return OnClickListener(_c)
+
+                pill.setOnClickListener(make_act(fn))
+                quick_sel_row.addView(pill)
+
+        def run_preview(force_refresh: bool = False):
+            kw = str(kw_input.getText().toString()).strip()
+            preview_status.setText("⏳ 正在向 VPS 检索频道索引...")
+            results_box.removeAllViews()
+
+            def worker():
+                try:
+                    res, _route = self._api_request(
+                        "POST",
+                        "/api/channels/search",
+                        {
+                            "chat_id": chat_id,
+                            "keyword": kw,
+                            "media_type": state["media_type"],
+                            "scan_limit": state["scan_limit"],
+                            "refresh": force_refresh,
+                        },
+                    )
+                    items = res.get("items") or []
+                    ch_tags = res.get("channel_tags") or []
+                    matched_cnt = int(res.get("matched_count") or len(items))
+                    new_cnt = int(res.get("new_count") or 0)
+                    is_cached = bool(res.get("cached"))
+
+                    def ui_update():
+                        state["items"] = items
+                        state["preview_loaded"] = True
+                        state["visible_cap"] = 30
+                        state["selected_ids"] = {int(x["msg_id"]) for x in items if not x.get("downloaded")}
+
+                        cache_tag = " · ⚡ 命中缓存" if is_cached else ""
+                        preview_status.setText(
+                            f"匹配 {matched_cnt} 条 · 新项 {new_cnt} 条 · 默认已勾选 {len(state['selected_ids'])} 条{cache_tag}"
+                        )
+
+                        # Render channel top #tags pills
+                        ch_tags_row.removeAllViews()
+                        if ch_tags:
+                            ch_tags_scroll.setVisibility(View.VISIBLE)
+                            for ct in ch_tags:
+                                tname = str(ct.get("tag") or "")
+                                tcnt = int(ct.get("count") or 0)
+                                if not tname:
+                                    continue
+                                pill = TextView(ctx)
+                                pill.setText(f"#{tname} ({tcnt})")
+                                pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                                pill.setTypeface(Typeface.DEFAULT_BOLD)
+                                pill.setTextColor(colors["gold_text"])
+                                pill.setBackground(make_round_bg(colors["gold_bg"], 12, colors["gold_border"], 1))
+                                pill.setPadding(dp(10), dp(5), dp(10), dp(5))
+                                lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                                lp.setMargins(0, 0, dp(6), 0)
+                                pill.setLayoutParams(lp)
+
+                                def make_tag_tap(tn):
+                                    def _tap(_v):
+                                        kw_input.setText(f"#{tn}")
+                                        run_preview(False)
+                                    return OnClickListener(_tap)
+
+                                pill.setOnClickListener(make_tag_tap(tname))
+                                ch_tags_row.addView(pill)
+                        else:
+                            ch_tags_scroll.setVisibility(View.GONE)
+
+                        if items:
+                            quick_sel_scroll.setVisibility(View.VISIBLE)
+                            build_quick_select_bar()
+                        else:
+                            quick_sel_scroll.setVisibility(View.GONE)
+                        render_results()
+
+                    run_on_ui_thread(ui_update)
+                except Exception as e:
+                    run_on_ui_thread(lambda: preview_status.setText(f"检索失败: {e}"))
+
+            run_on_queue(worker)
+
+        search_btn.setOnClickListener(OnClickListener(lambda _v: run_preview(False)))
+        refresh_btn.setOnClickListener(OnClickListener(lambda _v: run_preview(True)))
+
         def on_submit(_v):
             kw = str(kw_input.getText().toString()).strip()
             folder, tags = get_picker()
-            sheet.dismiss()
-            self._submit_search(chat_id, kw, state["count"], folder, tags, state["media_type"], bool(dedup_cb.isChecked()))
+            if state["preview_loaded"]:
+                picked = [it for it in state["items"] if int(it.get("msg_id") or 0) in state["selected_ids"]]
+                if not picked:
+                    BulletinHelper.show_info("请先勾选至少 1 条要下载的视频")
+                    return
+                sheet.dismiss()
+                lbl = kw if kw else chat_title
+                self._submit_items(
+                    picked,
+                    folder,
+                    tags,
+                    state["media_type"],
+                    bool(dedup_cb.isChecked()),
+                    title=f"[{folder}] {lbl} ({len(picked)} 条)",
+                )
+            else:
+                sheet.dismiss()
+                self._submit_search(chat_id, kw, 20, folder, tags, state["media_type"], bool(dedup_cb.isChecked()))
 
         cta.setOnClickListener(OnClickListener(on_submit))
         box.addView(cta)
+
+        # Auto-trigger preview immediately when linked from Telegram native 🔍 search!
+        if prefill_query:
+            run_preview(False)
 
         self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
         return box
