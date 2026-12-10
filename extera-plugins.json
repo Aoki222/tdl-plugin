@@ -1,4 +1,9 @@
 {
+  "schema": 1,
+  "name": "Aoki222 Plugins",
+  "description": "exteraGram / AyuGram VPS 快捷下载插件仓库",
+  "author": "Aoki222",
+  "homepage": "https://github.com/Aoki222/tdl-plugin",
   "plugins": [
     {
       "id": "vps_tdl_downloader",
@@ -7,8 +12,13 @@
       "author": "Aoki222",
       "version": "2.0.0",
       "app_version": ">=11.12.0",
-      "category": ["tools", "media"],
-      "path": "plugins/vps_tdl_downloader.plugin"
+      "category": [
+        "tools",
+        "media"
+      ],
+      "path": "plugins/vps_tdl_downloader.plugin",
+      "sha256": "c2cf9fea1d72cb9da5e8d23c5fccf083c95ec7fa412c261bcf792ce7d4912ff9",
+      "size": 77898
     }
   ]
 }
