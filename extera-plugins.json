@@ -16,9 +16,10 @@
         "tools",
         "media"
       ],
-      "path": "plugins/vps_tdl_downloader.plugin",
+      "file": "plugins/vps_tdl_downloader.plugin",
       "sha256": "c2cf9fea1d72cb9da5e8d23c5fccf083c95ec7fa412c261bcf792ce7d4912ff9",
-      "size": 77898
+      "size": 77898,
+      "updated_at": "2026-12-10T12:34:49Z"
     }
   ]
 }
