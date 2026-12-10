@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.2.2"
+__version__ = "2.2.3"
 __min_version__ = "11.12.0"
 
 import json
@@ -650,12 +650,74 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 pass
         return 0
 
-    def _extract_native_search_query(self, chat_activity) -> str:
-        """Read active native Telegram 🔍 search bar query from ChatActivity if open."""
-        if chat_activity is None:
+    def _find_visible_edittext_text(self, view, depth: int = 0) -> str:
+        """Recursively inspect ActionBar / ViewGroup for a visible search EditText with non-empty text."""
+        if view is None or depth > 6:
             return ""
         try:
-            si = getattr(chat_activity, "searchItem", None)
+            if view.getVisibility() != View.VISIBLE:
+                return ""
+        except Exception:
+            pass
+        # Check ActionBarMenuItem.getSearchField()
+        try:
+            sf = view.getSearchField()
+            if sf is not None and sf.getVisibility() == View.VISIBLE:
+                txt = str(sf.getText().toString()).strip()
+                if txt:
+                    return txt
+        except Exception:
+            pass
+        # Check if view itself is an EditText
+        try:
+            if isinstance(view, EditText):
+                txt = str(view.getText().toString()).strip()
+                if txt:
+                    return txt
+        except Exception:
+            pass
+        # Recurse into ViewGroup children
+        try:
+            cnt = int(view.getChildCount())
+            for i in range(cnt):
+                res = self._find_visible_edittext_text(view.getChildAt(i), depth + 1)
+                if res:
+                    return res
+        except Exception:
+            pass
+        return ""
+
+    def _read_java_field(self, obj, field_name: str):
+        """Read a private/protected Java field via reflection safely."""
+        try:
+            cls = obj.getClass()
+            while cls is not None:
+                try:
+                    f = cls.getDeclaredField(field_name)
+                    f.setAccessible(True)
+                    return f.get(obj)
+                except Exception:
+                    cls = cls.getSuperclass()
+        except Exception:
+            pass
+        return None
+
+    def _extract_native_search_query(self, chat_activity) -> str:
+        """Read active native Telegram 🔍 search bar query from ChatActivity via public ActionBar tree + reflection fallback."""
+        if chat_activity is None:
+            return ""
+        # 1. Public ActionBar view-tree scan (most reliable across exteraGram/AyuGram versions)
+        try:
+            ab = chat_activity.getActionBar()
+            if ab is not None:
+                found = self._find_visible_edittext_text(ab, 0)
+                if found:
+                    return found
+        except Exception:
+            pass
+        # 2. Reflection fallback on private ChatActivity fields
+        try:
+            si = self._read_java_field(chat_activity, "searchItem")
             if si is not None:
                 sf = si.getSearchField()
                 if sf is not None:
@@ -664,9 +726,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                         return txt
         except Exception:
             pass
-        for attr in ("lastSearchQuery", "searchQuery"):
+        for fname in ("lastSearchQuery", "searchQuery", "currentSearchQuery"):
             try:
-                val = getattr(chat_activity, attr, None)
+                val = self._read_java_field(chat_activity, fname)
                 if val:
                     s = str(val).strip()
                     if s:
