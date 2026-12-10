@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.2.3"
+__version__ = "2.3.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -250,59 +250,94 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self.has_running_tasks: bool = False
         self._fab_entries: List[Tuple[Any, Any, Any]] = []  # (fab_container, badge_tv, dot_view)
 
-    def on_plugin_load(self):
-        # 0. Auto-restore persisted VPS config & local tag/folder cache if wiped by repo update
-        self._restore_settings_from_disk()
-
-        # 1. Message context menu (pinned to top via priority)
-        self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
-                item_id="vps_dl_now",
-                text="下载到 VPS",
-                subtext="单击选文件夹/#标签 · 长按上次配置秒下",
-                icon="msg_download",
-                priority=100,
-                on_click=self.on_download_single,
-                on_long_click=self.on_download_single_quick,
-            )
-        )
-        self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
-                item_id="vps_add_basket",
-                text="加入待下清单",
-                icon="msg_add",
-                priority=99,
-                on_click=self.on_add_to_basket,
-            )
-        )
-
-        # 2. Global Drawer Menu (always accessible from app left drawer)
+    def _safe_add_menu(
+        self,
+        menu_type,
+        item_id: str,
+        text: str,
+        icon: str,
+        on_click,
+        subtext: Optional[str] = None,
+        priority: Optional[int] = None,
+        on_long_click=None,
+    ):
+        """Register menu item with automatic fallback for older exteraGram/AyuGram SDK versions."""
+        full_kw: Dict[str, Any] = {
+            "menu_type": menu_type,
+            "item_id": item_id,
+            "text": text,
+            "icon": icon,
+            "on_click": on_click,
+        }
+        if subtext:
+            full_kw["subtext"] = subtext
+        if priority is not None:
+            full_kw["priority"] = priority
+        if on_long_click is not None:
+            full_kw["on_long_click"] = on_long_click
+        try:
+            self.add_menu_item(MenuItemData(**full_kw))
+            return
+        except Exception:
+            pass
         try:
             self.add_menu_item(
                 MenuItemData(
-                    menu_type=MenuItemType.DRAWER_MENU,
-                    item_id="vps_drawer_workbench",
-                    text="VPS 下载工作台",
-                    icon="msg_download",
-                    priority=50,
-                    on_click=self.on_open_workbench_global,
+                    menu_type=menu_type,
+                    item_id=item_id,
+                    text=text,
+                    icon=icon,
+                    on_click=on_click,
                 )
             )
         except Exception:
             pass
 
-        # 3. Chat top action menu (single clean fallback entry)
-        self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.CHAT_ACTION_MENU,
-                item_id="vps_chat_workbench",
+    def on_plugin_load(self):
+        # 0. Auto-restore persisted VPS config & local tag/folder cache if wiped by repo update
+        self._restore_settings_from_disk()
+
+        # 1. Message context menu (pinned to top via priority when supported)
+        self._safe_add_menu(
+            menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
+            item_id="vps_dl_now",
+            text="下载到 VPS",
+            subtext="单击选文件夹/#标签 · 长按上次配置秒下",
+            icon="msg_download",
+            priority=100,
+            on_click=self.on_download_single,
+            on_long_click=self.on_download_single_quick,
+        )
+        self._safe_add_menu(
+            menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
+            item_id="vps_add_basket",
+            text="加入待下清单",
+            icon="msg_add",
+            priority=99,
+            on_click=self.on_add_to_basket,
+        )
+
+        # 2. Global Drawer Menu (always accessible from app left drawer)
+        try:
+            self._safe_add_menu(
+                menu_type=MenuItemType.DRAWER_MENU,
+                item_id="vps_drawer_workbench",
                 text="VPS 下载工作台",
                 icon="msg_download",
-                priority=100,
-                on_click=self.on_open_workbench_from_chat,
+                priority=50,
+                on_click=self.on_open_workbench_global,
             )
+        except Exception:
+            pass
+
+        # 3. Chat top action menu (single clean fallback entry)
+        self._safe_add_menu(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            item_id="vps_chat_workbench",
+            text="VPS 下载工作台",
+            icon="msg_download",
+            priority=100,
+            on_click=self.on_open_workbench_from_chat,
         )
 
         # 4. Install bottom-right circular FAB hook on ChatActivity
@@ -715,7 +750,16 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     return found
         except Exception:
             pass
-        # 2. Reflection fallback on private ChatActivity fields
+        # 2. Scan fragmentView top search overlay if channel search bar is outside ActionBar
+        try:
+            fv = chat_activity.getFragmentView()
+            if fv is not None:
+                found = self._find_visible_edittext_text(fv, 0)
+                if found:
+                    return found
+        except Exception:
+            pass
+        # 3. Reflection fallback on private ChatActivity fields
         try:
             si = self._read_java_field(chat_activity, "searchItem")
             if si is not None:
@@ -2130,7 +2174,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                     run_on_ui_thread(ui_update)
                 except Exception as e:
-                    run_on_ui_thread(lambda: preview_status.setText(f"检索失败: {e}"))
+                    err_msg = str(e)
+                    run_on_ui_thread(lambda msg=err_msg: preview_status.setText(f"检索失败: {msg}"))
 
             run_on_queue(worker)
 
@@ -2422,7 +2467,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                     run_on_ui_thread(render)
                 except Exception as e:
-                    run_on_ui_thread(lambda: status_tv.setText(f"拉取失败: {e}"))
+                    err_msg = str(e)
+                    run_on_ui_thread(lambda msg=err_msg: status_tv.setText(f"拉取失败: {msg}"))
 
             run_on_queue(worker)
 
@@ -2457,6 +2503,44 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             )
 
         update_summary()
+
+        # Direct VPS Connection Editor (instant view + save to SharedPreferences & persist file)
+        box.addView(self._make_section_label(ctx, colors, "VPS 连接配置（保存后自动持久化，更新插件不丢失）", top_dp=6, bottom_dp=4))
+
+        p_input = self._make_edit_text(ctx, colors, "首选地址（如 http://100.x.x.x:8090）", str(self.get_setting("primary_url", "")))
+        box.addView(p_input)
+
+        f_input = self._make_edit_text(ctx, colors, "备用地址（如 http://公网IP:8090）", str(self.get_setting("fallback_url", "")))
+        filp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        filp.topMargin = dp(6)
+        box.addView(f_input, filp)
+
+        t_input = self._make_edit_text(ctx, colors, "API_TOKEN 访问密钥", str(self.get_setting("api_token", "")))
+        tilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        tilp.topMargin = dp(6)
+        box.addView(t_input, tilp)
+
+        save_cfg_btn = TextView(ctx)
+        save_cfg_btn.setText("💾 保存并持久化配置（防更新重置）")
+        save_cfg_btn.setGravity(Gravity.CENTER)
+        save_cfg_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        save_cfg_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        save_cfg_btn.setTextColor(colors["accent_text"])
+        save_cfg_btn.setBackground(make_round_bg(colors["accent"], 10))
+        save_cfg_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+        scblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        scblp.topMargin = dp(8)
+        scblp.bottomMargin = dp(6)
+
+        def on_save_cfg(_v):
+            self.set_setting("primary_url", str(p_input.getText().toString()).strip())
+            self.set_setting("fallback_url", str(f_input.getText().toString()).strip())
+            self.set_setting("api_token", str(t_input.getText().toString()).strip())
+            self._backup_settings_to_disk()
+            BulletinHelper.show_success("已保存并固化到私有备份文件，后续更新不再重置")
+
+        save_cfg_btn.setOnClickListener(OnClickListener(on_save_cfg))
+        box.addView(save_cfg_btn, scblp)
 
         # Action buttons row
         btn_row = LinearLayout(ctx)
