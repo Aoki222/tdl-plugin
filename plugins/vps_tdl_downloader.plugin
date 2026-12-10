@@ -2,10 +2,11 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 __min_version__ = "11.12.0"
 
 import json
+import os
 import re
 import time
 import urllib.error
@@ -46,7 +47,7 @@ from android.widget import (
     ScrollView,
     TextView,
 )
-from org.telegram.messenger import AndroidUtilities
+from org.telegram.messenger import AndroidUtilities, ApplicationLoader
 from org.telegram.ui.ActionBar import BottomSheet, Theme
 
 HASHTAG_RE = re.compile(r"#([\w\u4e00-\u9fa5]+)")
@@ -250,6 +251,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._fab_entries: List[Tuple[Any, Any, Any]] = []  # (fab_container, badge_tv, dot_view)
 
     def on_plugin_load(self):
+        # 0. Auto-restore persisted VPS config & local tag/folder cache if wiped by repo update
+        self._restore_settings_from_disk()
+
         # 1. Message context menu (pinned to top via priority)
         self.add_menu_item(
             MenuItemData(
@@ -308,6 +312,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._sync_libraries_async()
 
     def on_plugin_unload(self):
+        self._backup_settings_to_disk()
         self._fab_entries.clear()
 
     def _install_fab_hook(self):
@@ -412,6 +417,86 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             ),
         ]
 
+    # ==================== Persistent File Backup (Survives Plugin Updates) ====================
+
+    PERSIST_KEYS = [
+        "primary_url",
+        "fallback_url",
+        "api_token",
+        "show_fab",
+        "show_header_btn",
+        "remember_last",
+        "default_folder",
+        "default_media_type",
+        "default_dedup",
+        "default_group",
+        "default_threads",
+        "last_folder",
+        "last_tags_json",
+        "cache_folders_json",
+        "cache_tags_json",
+    ]
+
+    def _get_persist_file_path(self) -> Optional[str]:
+        try:
+            ctx = ApplicationLoader.applicationContext
+            if ctx is not None:
+                fdir = ctx.getFilesDir()
+                if fdir is not None:
+                    return os.path.join(str(fdir.getAbsolutePath()), "vps_tdl_downloader_persist.json")
+        except Exception:
+            pass
+        return None
+
+    def _backup_settings_to_disk(self):
+        path = self._get_persist_file_path()
+        if not path:
+            return
+        try:
+            # Only overwrite backup if current settings actually have meaningful connection info
+            p_url = str(self.get_setting("primary_url", "")).strip()
+            f_url = str(self.get_setting("fallback_url", "")).strip()
+            tok = str(self.get_setting("api_token", "")).strip()
+            if not (p_url or f_url or tok):
+                return
+            snap: Dict[str, Any] = {}
+            for k in self.PERSIST_KEYS:
+                val = self.get_setting(k, None)
+                if val is not None:
+                    snap[k] = val
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(snap, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _restore_settings_from_disk(self):
+        path = self._get_persist_file_path()
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                snap = json.load(f)
+            if not isinstance(snap, dict):
+                return
+            restored_any = False
+            for k in self.PERSIST_KEYS:
+                if k not in snap:
+                    continue
+                cur = self.get_setting(k, None)
+                is_empty = cur is None or (isinstance(cur, str) and cur.strip() in ("", "[]"))
+                if is_empty and snap[k] not in (None, "", "[]"):
+                    self.set_setting(k, snap[k])
+                    restored_any = True
+            if restored_any:
+                try:
+                    BulletinHelper.show_info("已自动恢复您的 VPS 配置与本地标签库")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     # ==================== Local Persistent Cache (SWR) ====================
 
     def _load_json_list(self, key: str) -> List[str]:
@@ -462,6 +547,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         if clean_tags:
             all_tags = merge_unique(clean_tags, self._get_cached_tags())[:60]
             self._save_json_list("cache_tags_json", all_tags)
+        self._backup_settings_to_disk()
 
     def _remove_cached_folder(self, folder: str):
         folders = [f for f in self._get_cached_folders() if f != folder]
@@ -793,6 +879,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         primary = str(self.get_setting("primary_url", "")).strip().rstrip("/")
         fallback = str(self.get_setting("fallback_url", "")).strip().rstrip("/")
         token = str(self.get_setting("api_token", "")).strip()
+        self._backup_settings_to_disk()
 
         endpoints = []
         if primary:
@@ -2345,9 +2432,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(rem_cb)
 
         tip = TextView(ctx)
-        tip.setText("\n提示：更多高级参数（VPS 地址、API Token、下载线程数）请在 exteraGram → 插件设置 中修改。")
+        tip.setText("\n🔒 防重置保护已开启：VPS 地址、API_TOKEN 与常用标签库会自动备份到应用私有目录，后续从仓库更新插件时自动无感恢复。")
         tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-        tip.setTextColor(colors["subtext"])
+        tip.setTextColor(colors["green_text"])
         box.addView(tip)
 
         return box
