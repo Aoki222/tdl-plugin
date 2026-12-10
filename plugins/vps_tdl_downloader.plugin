@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
 __author__ = "Aoki222"
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -29,8 +29,8 @@ except Exception:
 
 # Android & Telegram native UI classes via Chaquopy
 from java import dynamic_proxy, jarray, jfloat
-from android.graphics import Color, Typeface
-from android.graphics.drawable import GradientDrawable
+from android.graphics import Color, PorterDuff, PorterDuffColorFilter, Typeface
+from android.graphics.drawable import Drawable, GradientDrawable, LayerDrawable
 from android.text import TextWatcher
 from android.util import TypedValue
 from android.view import Gravity, View
@@ -39,6 +39,7 @@ from android.widget import (
     EditText,
     FrameLayout,
     HorizontalScrollView,
+    ImageView,
     LinearLayout,
     ProgressBar,
     ScrollView,
@@ -95,6 +96,20 @@ def get_theme_colors() -> Dict[str, int]:
     accent_text = Theme.getColor(Theme.key_featuredStickers_buttonText)
     card_bg = Theme.getColor(Theme.key_windowBackgroundGray)
     danger = Theme.getColor(Theme.key_text_RedBold)
+    try:
+        go_down_bg = Theme.getColor(Theme.key_chat_goDownButton)
+        go_down_pressed = Theme.getColor(Theme.key_chat_goDownButtonPressed)
+        go_down_icon = Theme.getColor(Theme.key_chat_goDownButtonIcon)
+        go_down_shadow = Theme.getColor(Theme.key_chat_goDownButtonShadow)
+        counter_bg = Theme.getColor(Theme.key_chat_goDownButtonCounterBackground)
+        counter_text = Theme.getColor(Theme.key_chat_goDownButtonCounter)
+    except Exception:
+        go_down_bg = bg
+        go_down_pressed = card_bg
+        go_down_icon = text_primary
+        go_down_shadow = Color.parseColor("#22000000")
+        counter_bg = accent
+        counter_text = accent_text
     return {
         "bg": bg,
         "text": text_primary,
@@ -103,6 +118,12 @@ def get_theme_colors() -> Dict[str, int]:
         "accent_text": accent_text,
         "card": card_bg,
         "danger": danger,
+        "go_down_bg": go_down_bg,
+        "go_down_pressed": go_down_pressed,
+        "go_down_icon": go_down_icon,
+        "go_down_shadow": go_down_shadow,
+        "counter_bg": counter_bg,
+        "counter_text": counter_text,
         "gold_bg": Color.parseColor("#FEF3C7"),
         "gold_border": Color.parseColor("#F59E0B"),
         "gold_text": Color.parseColor("#B45309"),
@@ -189,13 +210,14 @@ class ChatActivityFabHook(MethodHook):
 
     def after_hooked_method(self, param):
         try:
-            if not bool(self.plugin.get_setting("show_fab", True)):
-                return
             chat_activity = param.thisObject
             root_view = param.getResult()
             if chat_activity is None or root_view is None:
                 return
-            self.plugin._attach_fab_to_chat(chat_activity, root_view)
+            if bool(self.plugin.get_setting("show_fab", True)):
+                self.plugin._attach_fab_to_chat(chat_activity, root_view)
+            if bool(self.plugin.get_setting("show_header_btn", True)):
+                self.plugin._attach_header_btn_to_chat(chat_activity)
         except Exception:
             pass
 
@@ -309,9 +331,16 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             Header(text="交互与默认偏好"),
             Switch(
                 key="show_fab",
-                text="显示右下角悬浮圆形按钮",
+                text="显示右下角官方风格悬浮圆钮",
                 default=True,
-                subtext="频道/群组右下角单手热区入口（重启聊天页生效）",
+                subtext="42dp 原生质感圆钮，对齐在官方 ↓ 按钮正上方（重进频道生效）",
+                icon="msg_download",
+            ),
+            Switch(
+                key="show_header_btn",
+                text="显示顶部栏原生下载图标",
+                default=True,
+                subtext="直接嵌在频道标题栏右上角 ⋮ 按钮旁边（重进频道生效）",
                 icon="msg_download",
             ),
             Switch(
@@ -502,9 +531,80 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_queue(worker)
 
-    # ==================== Bottom-Right Circular FAB ====================
+    # ==================== Native 42dp FAB & ActionBar Header Icon ====================
+
+    def _resolve_drawable_id(self, ctx, names: List[str]) -> int:
+        res = ctx.getResources()
+        pkg = ctx.getPackageName()
+        for name in names:
+            try:
+                rid = int(res.getIdentifier(name, "drawable", pkg))
+                if rid != 0:
+                    return rid
+            except Exception:
+                pass
+        return 0
+
+    def _extract_chat_meta_from_activity(self, chat_activity) -> Tuple[int, str]:
+        cid, title = 0, ""
+        try:
+            did = int(chat_activity.getDialogId())
+            cid = self._normalize_chat_id(did)
+        except Exception:
+            pass
+        try:
+            ch = chat_activity.getCurrentChat()
+            if ch is not None:
+                title = str(getattr(ch, "title", "") or "")
+        except Exception:
+            pass
+        return cid, (title or (f"频道 {cid}" if cid else "全局工作台"))
+
+    def _attach_header_btn_to_chat(self, chat_activity):
+        """Inject a native Telegram ActionBar icon right next to the top-right overflow menu."""
+        def _mount():
+            try:
+                action_bar = chat_activity.getActionBar()
+                if action_bar is None:
+                    return
+                ctx = action_bar.getContext()
+                if ctx is None:
+                    return
+                menu = action_bar.createMenu()
+                if menu is None:
+                    return
+                # Avoid duplicate injection
+                existing = menu.getItem(998102)
+                if existing is not None:
+                    return
+                icon_id = self._resolve_drawable_id(ctx, ["msg_download", "ic_ab_other"])
+                if icon_id == 0:
+                    return
+                item_view = menu.addItem(998102, icon_id)
+                if item_view is None:
+                    return
+                try:
+                    item_view.setContentDescription("VPS 下载工作台")
+                except Exception:
+                    pass
+
+                def on_hdr_click(_v):
+                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=0)
+
+                def on_hdr_long(_v):
+                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2))
+
+                item_view.setOnClickListener(OnClickListener(on_hdr_click))
+                item_view.setOnLongClickListener(SimpleLongClickListener(on_hdr_long))
+            except Exception:
+                pass
+
+        run_on_ui_thread(_mount)
 
     def _attach_fab_to_chat(self, chat_activity, root_view):
+        """Inject a 42dp Telegram-native floating circle button aligned cleanly above the official scroll-down arrow."""
         def _mount():
             try:
                 ctx = root_view.getContext()
@@ -512,78 +612,83 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     return
                 colors = get_theme_colors()
 
-                # Container for circular FAB + badge + green running dot
+                # Container (52dp) holding the 42dp native circle + top-right counter badge + top-left green dot
                 wrap = FrameLayout(ctx)
-                size_px = dp(56)
-                lp = FrameLayout.LayoutParams(size_px, size_px)
+                lp = FrameLayout.LayoutParams(dp(52), dp(52))
                 lp.gravity = Gravity.BOTTOM | Gravity.RIGHT
-                lp.rightMargin = dp(12)
-                lp.bottomMargin = dp(74)
+                lp.rightMargin = dp(9)
+                lp.bottomMargin = dp(126)  # Cleanly stacked above Telegram's official pagedown arrow (~72dp)
 
-                # Main circular button
-                btn = TextView(ctx)
-                btn.setText("⬇")
-                btn.setGravity(Gravity.CENTER)
-                btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18)
-                btn.setTypeface(Typeface.DEFAULT_BOLD)
-                btn.setTextColor(colors["accent_text"])
-                btn.setBackground(make_round_bg(colors["accent"], 24))
+                # Native 42dp circular surface matching Theme.key_chat_goDownButton + hairline border + ripple
+                btn_frame = FrameLayout(ctx)
                 try:
-                    btn.setElevation(float(dp(6)))
+                    ripple = Theme.createSimpleSelectorCircleDrawable(
+                        dp(42), colors["go_down_bg"], colors["go_down_pressed"]
+                    )
+                    ring = make_round_bg(Color.TRANSPARENT, 21, colors["go_down_shadow"], 0.7)
+                    btn_frame.setBackground(LayerDrawable(jarray(Drawable)([ripple, ring])))
+                except Exception:
+                    btn_frame.setBackground(make_round_bg(colors["go_down_bg"], 21, colors["go_down_shadow"], 0.7))
+
+                try:
+                    btn_frame.setElevation(float(dp(3)))
                 except Exception:
                     pass
-                blp = FrameLayout.LayoutParams(dp(48), dp(48))
-                blp.gravity = Gravity.CENTER
-                wrap.addView(btn, blp)
 
-                # Red numeric badge for basket count
+                # Crisp native Telegram vector icon (msg_download) tinted with goDownButtonIcon
+                icon_id = self._resolve_drawable_id(ctx, ["msg_download", "msg_archive", "msg_save"])
+                if icon_id != 0:
+                    iv = ImageView(ctx)
+                    iv.setImageResource(icon_id)
+                    iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
+                    iv.setColorFilter(PorterDuffColorFilter(colors["go_down_icon"], PorterDuff.Mode.SRC_IN))
+                    iv_lp = FrameLayout.LayoutParams(dp(22), dp(22))
+                    iv_lp.gravity = Gravity.CENTER
+                    btn_frame.addView(iv, iv_lp)
+                else:
+                    fallback_tv = TextView(ctx)
+                    fallback_tv.setText("↓")
+                    fallback_tv.setGravity(Gravity.CENTER)
+                    fallback_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18)
+                    fallback_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    fallback_tv.setTextColor(colors["go_down_icon"])
+                    btn_frame.addView(fallback_tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+                blp = FrameLayout.LayoutParams(dp(42), dp(42))
+                blp.gravity = Gravity.CENTER
+                wrap.addView(btn_frame, blp)
+
+                # Telegram-native blue counter pill for basket count
                 badge = TextView(ctx)
                 badge.setGravity(Gravity.CENTER)
                 badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
                 badge.setTypeface(Typeface.DEFAULT_BOLD)
-                badge.setTextColor(Color.WHITE)
-                badge.setBackground(make_round_bg(colors["badge_red"], 10, Color.WHITE, 1.5))
-                badge_lp = FrameLayout.LayoutParams(dp(20), dp(20))
+                badge.setTextColor(colors["counter_text"])
+                badge.setBackground(make_round_bg(colors["counter_bg"], 9))
+                badge.setPadding(dp(4), 0, dp(4), 0)
+                badge_lp = FrameLayout.LayoutParams(dp(18), dp(18))
                 badge_lp.gravity = Gravity.TOP | Gravity.RIGHT
                 wrap.addView(badge, badge_lp)
 
-                # Green dot for active VPS downloads
+                # Subtle green indicator dot when VPS tasks are actively running
                 dot = View(ctx)
-                dot.setBackground(make_round_bg(colors["dot_green"], 6, Color.WHITE, 1.5))
-                dot_lp = FrameLayout.LayoutParams(dp(11), dp(11))
+                dot.setBackground(make_round_bg(colors["dot_green"], 5, colors["go_down_bg"], 1.5))
+                dot_lp = FrameLayout.LayoutParams(dp(10), dp(10))
                 dot_lp.gravity = Gravity.TOP | Gravity.LEFT
-                dot_lp.leftMargin = dp(2)
-                dot_lp.topMargin = dp(2)
+                dot_lp.leftMargin = dp(4)
+                dot_lp.topMargin = dp(4)
                 wrap.addView(dot, dot_lp)
 
-                def get_chat_meta():
-                    cid, title = 0, ""
-                    try:
-                        did = int(chat_activity.getDialogId())
-                        cid = self._normalize_chat_id(did)
-                    except Exception:
-                        pass
-                    try:
-                        ch = chat_activity.getCurrentChat()
-                        if ch is not None:
-                            title = str(getattr(ch, "title", "") or "")
-                    except Exception:
-                        pass
-                    return cid, (title or (f"频道 {cid}" if cid else "全局工作台"))
-
                 def on_fab_click(_v):
-                    cid, title = get_chat_meta()
+                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
                     self._show_workbench_sheet(cid, title, initial_tab=0)
 
                 def on_fab_long(_v):
-                    cid, title = get_chat_meta()
-                    if self.basket:
-                        self._show_workbench_sheet(cid, title, initial_tab=1)
-                    else:
-                        self._show_workbench_sheet(cid, title, initial_tab=2)
+                    cid, title = self._extract_chat_meta_from_activity(chat_activity)
+                    self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2))
 
-                btn.setOnClickListener(OnClickListener(on_fab_click))
-                btn.setOnLongClickListener(SimpleLongClickListener(on_fab_long))
+                btn_frame.setOnClickListener(OnClickListener(on_fab_click))
+                btn_frame.setOnLongClickListener(SimpleLongClickListener(on_fab_long))
 
                 root_view.addView(wrap, lp)
                 self._fab_entries.append((wrap, badge, dot))
@@ -1847,12 +1952,20 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         # Quick toggles
         fab_cb = CheckBox(ctx)
-        fab_cb.setText(" 显示右下角悬浮圆形按钮（重进频道生效）")
+        fab_cb.setText(" 显示右下角 42dp 官方风格圆钮（重进频道生效）")
         fab_cb.setChecked(bool(self.get_setting("show_fab", True)))
         fab_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
         fab_cb.setTextColor(colors["text"])
         fab_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("show_fab", bool(fab_cb.isChecked()))))
         box.addView(fab_cb)
+
+        hdr_cb = CheckBox(ctx)
+        hdr_cb.setText(" 显示顶部栏原生下载图标（重进频道生效）")
+        hdr_cb.setChecked(bool(self.get_setting("show_header_btn", True)))
+        hdr_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        hdr_cb.setTextColor(colors["text"])
+        hdr_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("show_header_btn", bool(hdr_cb.isChecked()))))
+        box.addView(hdr_cb)
 
         rem_cb = CheckBox(ctx)
         rem_cb.setText(" 自动记住上次文件夹与 #标签")

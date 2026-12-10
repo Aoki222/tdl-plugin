@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "VPS 快捷下载 (tdl)",
-      "description": "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。",
+      "description": "100% 原生质感 42dp 右下角圆钮（避让官方 ↓）+ 顶部栏原生图标 + 四合一工作台 + 本地缓存秒开 #标签库。",
       "author": "Aoki222",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "c2cf9fea1d72cb9da5e8d23c5fccf083c95ec7fa412c261bcf792ce7d4912ff9",
-      "size": 77898,
-      "updated_at": "2026-12-10T12:34:49Z"
+      "sha256": "9d2241a3fe41d292d61849cf79389ef913e59f1bd0691f4d34d7d243c74dc3d0",
+      "size": 83630,
+      "updated_at": "2026-12-10T12:46:09Z"
     }
   ]
 }
