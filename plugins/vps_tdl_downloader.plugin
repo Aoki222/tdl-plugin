@@ -2,12 +2,13 @@ __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
 __description__ = "下载与索引完全解耦：单条/原生多选/全频道直下直达 VPS；官方索引搜索独立按需调用（带自动回退兜底与防重置持久化）。"
 __author__ = "Aoki222"
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 __min_version__ = "11.12.0"
 
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -261,6 +262,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         "last_tags_json",
         "cache_folders_json",
         "cache_tags_json",
+        "channel_presets_json",
     ]
 
     def __init__(self):
@@ -583,6 +585,84 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             self._save_json_list("cache_tags_json", merge_unique(clean_tags, self._get_cached_tags())[:60])
         self._backup_settings_to_disk()
 
+    # ==================== Per-Channel Preset Memory & VPS Sync ====================
+
+    def _load_channel_presets(self) -> Dict[str, Dict[str, Any]]:
+        raw = self.get_setting("channel_presets_json", "{}")
+        if isinstance(raw, dict):
+            return dict(raw)
+        try:
+            data = json.loads(str(raw))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_channel_presets(self, presets: Dict[str, Dict[str, Any]]):
+        try:
+            self.set_setting("channel_presets_json", json.dumps(presets, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _get_channel_preset(self, chat_id: int, chat_title: str = "") -> Tuple[str, List[str], str, bool, bool]:
+        """
+        Return (folder, tags, media_type, dedup, is_saved_preset) for a specific chat_id.
+        New channels default to folder=sanitize_folder_name(chat_title) and tags=[] to avoid cross-channel mixups.
+        """
+        default_mt = self._get_media_type_key()
+        default_dedup = bool(self.get_setting("default_dedup", True))
+        if chat_id and bool(self.get_setting("remember_last", True)):
+            presets = self._load_channel_presets()
+            p = presets.get(str(chat_id))
+            if isinstance(p, dict) and p.get("folder"):
+                folder = sanitize_folder_name(str(p.get("folder") or "default"))
+                tags = [sanitize_tag(t) for t in (p.get("tags") or []) if sanitize_tag(t)]
+                mt = str(p.get("media_type") or default_mt)
+                dedup = bool(p.get("dedup", default_dedup))
+                return folder, tags, mt, dedup, True
+
+        fallback_folder = sanitize_folder_name(chat_title) if chat_title and not chat_title.startswith("频道 ") else sanitize_folder_name(str(self.get_setting("default_folder", "default")))
+        return fallback_folder, [], default_mt, default_dedup, False
+
+    def _record_channel_preset(
+        self,
+        chat_id: int,
+        chat_title: str,
+        folder: str,
+        tags: List[str],
+        media_type: str,
+        dedup: bool,
+    ):
+        clean_folder = sanitize_folder_name(folder)
+        clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
+        self._record_local_usage(clean_folder, clean_tags)
+        if not chat_id or not bool(self.get_setting("remember_last", True)):
+            return
+
+        now = int(time.time())
+        preset = {
+            "chat_id": int(chat_id),
+            "title": str(chat_title or ""),
+            "folder": clean_folder,
+            "tags": clean_tags,
+            "media_type": media_type or "video",
+            "dedup": bool(dedup),
+            "updated_at": now,
+        }
+        presets = self._load_channel_presets()
+        presets[str(chat_id)] = preset
+        self._save_channel_presets(presets)
+        self._backup_settings_to_disk()
+
+        def worker():
+            try:
+                self._api_request("POST", "/api/channels/presets", preset)
+            except Exception:
+                pass
+
+        run_on_queue(worker)
+
     def _remove_cached_folder(self, folder: str):
         self._save_json_list("cache_folders_json", [f for f in self._get_cached_folders() if f != folder])
 
@@ -639,6 +719,25 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 merged_t = merge_unique(remote_tags, self._get_cached_tags())[:60]
                 if merged_t != self._get_cached_tags():
                     self._save_json_list("cache_tags_json", merged_t)
+                    changed = True
+            except Exception:
+                pass
+
+            try:
+                p_res, _ = self._api_request("GET", "/api/channels/presets")
+                remote_list = p_res.get("presets") or []
+                local_map = self._load_channel_presets()
+                preset_changed = False
+                for rp in remote_list:
+                    cid = str(rp.get("chat_id") or "")
+                    if not cid or cid == "0":
+                        continue
+                    cur = local_map.get(cid)
+                    if not isinstance(cur, dict) or int(rp.get("updated_at") or 0) > int(cur.get("updated_at") or 0):
+                        local_map[cid] = rp
+                        preset_changed = True
+                if preset_changed:
+                    self._save_channel_presets(local_map)
                     changed = True
             except Exception:
                 pass
@@ -1096,14 +1195,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         if not item:
             BulletinHelper.show_error("未能读取当前消息信息")
             return
-        folder = self._get_last_folder()
-        tags = self._get_last_tags()
+        folder, tags, mt, dedup, _ = self._get_channel_preset(item["chat_id"], item["chat_title"])
         self._submit_items(
             [item],
             folder,
             tags,
-            self._get_media_type_key(),
-            bool(self.get_setting("default_dedup", True)),
+            mt,
+            dedup,
             title=f"[{folder}] {item['chat_title']} #{item['msg_id']}",
         )
 
@@ -1763,12 +1861,28 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 slp.bottomMargin = dp(6)
                 root.addView(sub_tv, slp)
 
+                cid_0 = int(items[0].get("chat_id") or 0)
+                ctitle_0 = str(items[0].get("chat_title") or "")
+                init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(cid_0, ctitle_0)
+
+                if has_preset:
+                    preset_badge = TextView(activity)
+                    preset_badge.setText("📌 已恢复本频道上次配置")
+                    preset_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                    preset_badge.setTypeface(Typeface.DEFAULT_BOLD)
+                    preset_badge.setTextColor(colors["green_text"])
+                    preset_badge.setBackground(make_round_bg(colors["green_bg"], 9))
+                    preset_badge.setPadding(dp(10), dp(5), dp(10), dp(5))
+                    pblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    pblp.bottomMargin = dp(6)
+                    root.addView(preset_badge, pblp)
+
                 picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
-                    activity, colors, self._get_last_folder(), self._get_last_tags(), msg_tags
+                    activity, colors, init_folder, init_tags, msg_tags
                 )
                 root.addView(picker_view)
 
-                state = {"media_type": self._get_media_type_key()}
+                state = {"media_type": init_mt}
                 root.addView(self._make_section_label(activity, colors, "媒体类型", top_dp=10, bottom_dp=5))
                 root.addView(
                     self._build_pill_row(
@@ -1778,7 +1892,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                 dedup_cb = CheckBox(activity)
                 dedup_cb.setText(" 启用 SQLite 数据库查重（跳过已下载）")
-                dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
+                dedup_cb.setChecked(init_dedup)
                 dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
                 dedup_cb.setTextColor(colors["text"])
                 dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1797,13 +1911,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                 def on_go(_v):
                     folder, tags = get_picker()
+                    dedup_val = bool(dedup_cb.isChecked())
+                    self._record_channel_preset(cid_0, ctitle_0, folder, tags, state["media_type"], dedup_val)
                     sheet.dismiss()
                     title = (
                         f"[{folder}] {items[0]['chat_title']} #{items[0]['msg_id']}"
                         if len(items) == 1
                         else f"[{folder}] 官方多选 ({len(items)} 条)"
                     )
-                    self._submit_items(items, folder, tags, state["media_type"], bool(dedup_cb.isChecked()), title=title)
+                    self._submit_items(items, folder, tags, state["media_type"], dedup_val, title=title)
                     if on_submitted is not None:
                         on_submitted()
 
@@ -1967,11 +2083,25 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         hclp.topMargin = dp(6)
         box.addView(hint_card, hclp)
 
+        init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
+
+        if has_preset:
+            preset_badge = TextView(ctx)
+            preset_badge.setText(f"📌 已恢复本频道上次配置：/{init_folder}/" + (" " + " ".join(f"#{t}" for t in init_tags) if init_tags else ""))
+            preset_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+            preset_badge.setTypeface(Typeface.DEFAULT_BOLD)
+            preset_badge.setTextColor(colors["green_text"])
+            preset_badge.setBackground(make_round_bg(colors["green_bg"], 9))
+            preset_badge.setPadding(dp(10), dp(5), dp(10), dp(5))
+            pblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            pblp.topMargin = dp(6)
+            box.addView(preset_badge, pblp)
+
         box.addView(self._make_section_label(ctx, colors, "可选：按关键词/#标签索引筛选（留空 = 直接下载全频道）", top_dp=10, bottom_dp=4))
         kw_input = self._make_edit_text(ctx, colors, "留空可直接下载全频道；输入 #标签 则独立调用索引", prefill_query)
         box.addView(kw_input)
 
-        state = {"media_type": self._get_media_type_key(), "count": 20}
+        state = {"media_type": init_mt, "count": 20}
         box.addView(self._make_section_label(ctx, colors, "媒体类型 & 数量上限", top_dp=10, bottom_dp=5))
         box.addView(
             self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
@@ -1982,7 +2112,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(c_row, clp)
 
         picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
-            ctx, colors, self._get_last_folder(), self._get_last_tags(), []
+            ctx, colors, init_folder, init_tags, []
         )
         plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         plp.topMargin = dp(6)
@@ -1990,7 +2120,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         dedup_cb = CheckBox(ctx)
         dedup_cb.setText(" 启用 SQLite 数据库查重（自动跳过已下载）")
-        dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
+        dedup_cb.setChecked(init_dedup)
         dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
         dedup_cb.setTextColor(colors["text"])
         dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -2010,19 +2140,20 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         def on_submit(_v):
             kw = str(kw_input.getText().toString()).strip()
             folder, tags = get_picker()
+            dedup_val = bool(dedup_cb.isChecked())
+            self._record_channel_preset(chat_id, chat_title, folder, tags, state["media_type"], dedup_val)
             sheet.dismiss()
             if kw:
                 # Independent index search mode (with automatic VPS fallback)
                 self._search_official_and_push(
-                    dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], bool(dedup_cb.isChecked())
+                    dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], dedup_val
                 )
             else:
                 # Direct whole-channel download (decoupled from search index)
                 clean_folder = sanitize_folder_name(folder)
                 clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
-                self._record_local_usage(clean_folder, clean_tags)
                 self._submit_vps_search_fallback(
-                    chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], bool(dedup_cb.isChecked())
+                    chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], dedup_val
                 )
 
         cta.setOnClickListener(OnClickListener(on_submit))
@@ -2208,9 +2339,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(summary)
 
         def update_summary():
+            presets_cnt = len(self._load_channel_presets())
             summary.setText(
-                f"本地缓存：{len(self._get_cached_folders())} 个文件夹 · {len(self._get_cached_tags())} 个 #标签\n"
-                f"上次记忆：目录「{self._get_last_folder()}」 · 标签 {', '.join('#' + t for t in self._get_last_tags()) or '无'}"
+                f"本地缓存：{len(self._get_cached_folders())} 个文件夹 · {len(self._get_cached_tags())} 个 #标签 · 已记住 {presets_cnt} 个频道配置\n"
+                f"最近使用：目录「{self._get_last_folder()}」 · 标签 {', '.join('#' + t for t in self._get_last_tags()) or '无'}"
             )
 
         update_summary()
