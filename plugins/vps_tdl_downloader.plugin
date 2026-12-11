@@ -1,8 +1,8 @@
 __id__ = "vps_tdl_downloader"
-__name__ = "VPS 快捷下载 (tdl)"
-__description__ = "下载与索引完全解耦：单条/原生多选/全频道直下直达 VPS；官方索引搜索独立按需调用（带自动回退兜底与防重置持久化）。"
+__name__ = "Helios 拾光"
+__description__ = "优雅的频道媒体收藏与整理工具。"
 __author__ = "Aoki222"
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -30,8 +30,8 @@ except Exception:
     HAS_HOOK_API = False
 
 from java import dynamic_proxy, jarray, jfloat
-from android.graphics import Color, PorterDuff, PorterDuffColorFilter, Typeface
-from android.graphics.drawable import Drawable, GradientDrawable, LayerDrawable
+from android.graphics import Bitmap, Canvas, Color, Paint, Path, PorterDuff, PorterDuffColorFilter, RectF, Typeface
+from android.graphics.drawable import BitmapDrawable, Drawable, GradientDrawable, LayerDrawable
 from android.text import TextWatcher
 from android.util import TypedValue
 from android.view import Gravity, View
@@ -90,49 +90,136 @@ def make_sheet_bg(color: int) -> GradientDrawable:
 
 
 def get_theme_colors() -> Dict[str, int]:
-    """Read live dynamic theme colors from exteraGram / AyuGram."""
-    bg = Theme.getColor(Theme.key_dialogBackground)
-    text_primary = Theme.getColor(Theme.key_dialogTextBlack)
-    text_secondary = Theme.getColor(Theme.key_dialogTextGray3)
-    accent = Theme.getColor(Theme.key_featuredStickers_addButton)
-    accent_text = Theme.getColor(Theme.key_featuredStickers_buttonText)
-    card_bg = Theme.getColor(Theme.key_windowBackgroundGray)
-    danger = Theme.getColor(Theme.key_text_RedBold)
+    """SunBloom-inspired Kinari & Yuzu Sunflower theme with automatic Day/Night adaptation."""
+    is_dark = False
     try:
-        go_down_bg = Theme.getColor(Theme.key_chat_goDownButton)
-        go_down_pressed = Theme.getColor(Theme.key_chat_goDownButtonPressed)
-        go_down_icon = Theme.getColor(Theme.key_chat_goDownButtonIcon)
-        go_down_shadow = Theme.getColor(Theme.key_chat_goDownButtonShadow)
-        counter_bg = Theme.getColor(Theme.key_chat_goDownButtonCounterBackground)
-        counter_text = Theme.getColor(Theme.key_chat_goDownButtonCounter)
+        is_dark = bool(Theme.isCurrentThemeDark())
     except Exception:
-        go_down_bg = bg
-        go_down_pressed = card_bg
-        go_down_icon = text_primary
-        go_down_shadow = Color.parseColor("#22000000")
-        counter_bg = accent
-        counter_text = accent_text
+        pass
+
+    if is_dark:
+        return {
+            "is_dark": 1,
+            "bg": Color.parseColor("#1E1A18"),
+            "card": Color.parseColor("#292320"),
+            "border": Color.parseColor("#3D342F"),
+            "track": Color.parseColor("#292320"),
+            "text": Color.parseColor("#FBF7EE"),
+            "subtext": Color.parseColor("#B8ABA3"),
+            "accent": Color.parseColor("#F8C471"),
+            "accent_deep": Color.parseColor("#F5B041"),
+            "accent_text": Color.parseColor("#362E2B"),
+            "danger": Color.parseColor("#D98880"),
+            "go_down_bg": Color.parseColor("#292320"),
+            "go_down_pressed": Color.parseColor("#3D342F"),
+            "go_down_icon": Color.parseColor("#F8C471"),
+            "go_down_shadow": Color.parseColor("#4A3D36"),
+            "gold_bg": Color.parseColor("#362D20"),
+            "gold_border": Color.parseColor("#F5B041"),
+            "gold_text": Color.parseColor("#F8C471"),
+            "green_bg": Color.parseColor("#232D1C"),
+            "green_border": Color.parseColor("#536B43"),
+            "green_text": Color.parseColor("#A8C990"),
+            "dot_green": Color.parseColor("#7D9D66"),
+        }
+
     return {
-        "bg": bg,
-        "text": text_primary,
-        "subtext": text_secondary,
-        "accent": accent,
-        "accent_text": accent_text,
-        "card": card_bg,
-        "danger": danger,
-        "go_down_bg": go_down_bg,
-        "go_down_pressed": go_down_pressed,
-        "go_down_icon": go_down_icon,
-        "go_down_shadow": go_down_shadow,
-        "counter_bg": counter_bg,
-        "counter_text": counter_text,
-        "gold_bg": Color.parseColor("#FEF3C7"),
-        "gold_border": Color.parseColor("#F59E0B"),
-        "gold_text": Color.parseColor("#B45309"),
-        "green_bg": Color.parseColor("#ECFDF5"),
-        "green_text": Color.parseColor("#047857"),
-        "dot_green": Color.parseColor("#22C55E"),
+        "is_dark": 0,
+        "bg": Color.parseColor("#FBF7EE"),
+        "card": Color.parseColor("#FFFFFF"),
+        "border": Color.parseColor("#E8DFCE"),
+        "track": Color.parseColor("#F3ECE0"),
+        "text": Color.parseColor("#362E2B"),
+        "subtext": Color.parseColor("#8C7D74"),
+        "accent": Color.parseColor("#F8C471"),
+        "accent_deep": Color.parseColor("#F5B041"),
+        "accent_text": Color.parseColor("#362E2B"),
+        "danger": Color.parseColor("#D98880"),
+        "go_down_bg": Color.parseColor("#FBF7EE"),
+        "go_down_pressed": Color.parseColor("#F3ECE0"),
+        "go_down_icon": Color.parseColor("#362E2B"),
+        "go_down_shadow": Color.parseColor("#E6DCC8"),
+        "gold_bg": Color.parseColor("#FEF5E7"),
+        "gold_border": Color.parseColor("#F5B041"),
+        "gold_text": Color.parseColor("#9C640C"),
+        "green_bg": Color.parseColor("#EEF4EA"),
+        "green_border": Color.parseColor("#C8DBBA"),
+        "green_text": Color.parseColor("#536B43"),
+        "dot_green": Color.parseColor("#7D9D66"),
     }
+
+
+def make_sunflower_bitmap(size_dp: float) -> Bitmap:
+    """Render a crisp, plump 24-petal SunBloom sunflower with matcha leaf onto an Android Bitmap."""
+    px = max(24, dp(size_dp))
+    bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    canvas = Canvas(bmp)
+    cx = px / 2.0
+    cy = px / 2.0
+    r = px * 0.44
+
+    p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.setStyle(Paint.Style.FILL)
+
+    # 1. Matcha green leaf at bottom-right
+    leaf_path = Path()
+    leaf_path.moveTo(cx + r * 0.25, cy + r * 0.36)
+    leaf_path.cubicTo(cx + r * 0.78, cy + r * 0.28, cx + r * 0.96, cy + r * 0.68, cx + r * 0.58, cy + r * 0.86)
+    leaf_path.cubicTo(cx + r * 0.34, cy + r * 0.82, cx + r * 0.16, cy + r * 0.58, cx + r * 0.25, cy + r * 0.36)
+    p.setColor(Color.parseColor("#7D9D66"))
+    canvas.drawPath(leaf_path, p)
+    p.setStyle(Paint.Style.STROKE)
+    p.setStrokeWidth(max(1.0, px * 0.025))
+    p.setColor(Color.parseColor("#536B43"))
+    canvas.drawPath(leaf_path, p)
+
+    # 2. Outer 12 plump petals (#F8C471 with delicate #C9852B outline)
+    p_stroke = Paint(Paint.ANTI_ALIAS_FLAG)
+    p_stroke.setStyle(Paint.Style.STROKE)
+    p_stroke.setStrokeWidth(max(0.9, px * 0.022))
+    p_stroke.setColor(Color.parseColor("#C9852B"))
+
+    petal_rect = RectF(-r * 0.16, -r * 0.96, r * 0.16, -r * 0.26)
+    p.setStyle(Paint.Style.FILL)
+    for i in range(12):
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(float(i * 30))
+        p.setColor(Color.parseColor("#F8C471"))
+        canvas.drawOval(petal_rect, p)
+        canvas.drawOval(petal_rect, p_stroke)
+        canvas.restore()
+
+    # 3. Inner 12 staggered petals (#FBD38D)
+    inner_rect = RectF(-r * 0.13, -r * 0.80, r * 0.13, -r * 0.22)
+    p_stroke.setColor(Color.parseColor("#D99335"))
+    p_stroke.setStrokeWidth(max(0.7, px * 0.018))
+    for i in range(12):
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(float(i * 30 + 15))
+        p.setColor(Color.parseColor("#FBD38D"))
+        canvas.drawOval(inner_rect, p)
+        canvas.drawOval(inner_rect, p_stroke)
+        canvas.restore()
+
+    # 4. Warm brown seed disc + highlight seeds
+    p.setColor(Color.parseColor("#7D5333"))
+    canvas.drawCircle(cx, cy, r * 0.34, p)
+    p_stroke.setColor(Color.parseColor("#543620"))
+    p_stroke.setStrokeWidth(max(1.0, px * 0.026))
+    canvas.drawCircle(cx, cy, r * 0.34, p_stroke)
+
+    p.setColor(Color.parseColor("#633F24"))
+    canvas.drawCircle(cx, cy, r * 0.23, p)
+
+    p.setColor(Color.parseColor("#F8C471"))
+    p.setAlpha(170)
+    dot_r = max(1.0, r * 0.036)
+    canvas.drawCircle(cx - r * 0.09, cy - r * 0.07, dot_r, p)
+    canvas.drawCircle(cx + r * 0.09, cy - r * 0.05, dot_r, p)
+    canvas.drawCircle(cx, cy + r * 0.09, dot_r, p)
+    return bmp
 
 
 def sanitize_folder_name(raw: str) -> str:
@@ -322,8 +409,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._safe_add_menu(
             menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
             item_id="vps_dl_now",
-            text="下载到 VPS",
-            subtext="单击选文件夹/#标签 · 长按上次配置秒下",
+            text="收藏到 Helios",
+            subtext="单击选目录 · 长按快捷收藏",
             icon="msg_download",
             priority=100,
             on_click=self.on_download_single,
@@ -335,7 +422,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             self._safe_add_menu(
                 menu_type=MenuItemType.DRAWER_MENU,
                 item_id="vps_drawer_workbench",
-                text="VPS 下载工作台",
+                text="Helios 拾光",
                 icon="msg_download",
                 priority=50,
                 on_click=self.on_open_workbench_global,
@@ -347,7 +434,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._safe_add_menu(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
             item_id="vps_chat_workbench",
-            text="VPS 下载工作台",
+            text="Helios 拾光",
             icon="msg_download",
             priority=100,
             on_click=self.on_open_workbench_from_chat,
@@ -435,7 +522,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="default_folder",
                 text="默认保存文件夹",
                 default="default",
-                subtext="对应 VPS 目标子目录（若配合 tg-up 将自动映射为 Topic 话题名）",
+                subtext="对应目标归档目录与 Topic 话题名",
                 icon="msg_folders",
             ),
             Selector(
@@ -938,14 +1025,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     return
                 if menu.getItem(998102) is not None:
                     return
-                icon_id = self._resolve_drawable_id(ctx, ["msg_download", "ic_ab_other"])
-                if icon_id == 0:
-                    return
-                item_view = menu.addItem(998102, icon_id)
+                bmp = make_sunflower_bitmap(24)
+                bd = BitmapDrawable(ctx.getResources(), bmp)
+                item_view = menu.addItem(998102, bd)
                 if item_view is None:
                     return
                 try:
-                    item_view.setContentDescription("VPS 下载工作台")
+                    item_view.setContentDescription("Helios 拾光")
                 except Exception:
                     pass
 
@@ -977,27 +1063,24 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     ripple = Theme.createSimpleSelectorCircleDrawable(
                         dp(42), colors["go_down_bg"], colors["go_down_pressed"]
                     )
-                    ring = make_round_bg(Color.TRANSPARENT, 21, colors["go_down_shadow"], 0.7)
+                    ring = make_round_bg(Color.TRANSPARENT, 21, colors["go_down_shadow"], 1.0)
                     btn_frame.setBackground(LayerDrawable(jarray(Drawable)([ripple, ring])))
                 except Exception:
-                    btn_frame.setBackground(make_round_bg(colors["go_down_bg"], 21, colors["go_down_shadow"], 0.7))
+                    btn_frame.setBackground(make_round_bg(colors["go_down_bg"], 21, colors["go_down_shadow"], 1.0))
 
                 try:
                     btn_frame.setElevation(float(dp(3)))
                 except Exception:
                     pass
 
-                icon_id = self._resolve_drawable_id(ctx, ["msg_download", "msg_archive", "msg_save"])
-                if icon_id != 0:
-                    iv = ImageView(ctx)
-                    iv.setClickable(False)
-                    iv.setFocusable(False)
-                    iv.setImageResource(icon_id)
-                    iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
-                    iv.setColorFilter(PorterDuffColorFilter(colors["go_down_icon"], PorterDuff.Mode.SRC_IN))
-                    iv_lp = FrameLayout.LayoutParams(dp(22), dp(22))
-                    iv_lp.gravity = Gravity.CENTER
-                    btn_frame.addView(iv, iv_lp)
+                iv = ImageView(ctx)
+                iv.setClickable(False)
+                iv.setFocusable(False)
+                iv.setImageBitmap(make_sunflower_bitmap(26))
+                iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
+                iv_lp = FrameLayout.LayoutParams(dp(28), dp(28))
+                iv_lp.gravity = Gravity.CENTER
+                btn_frame.addView(iv, iv_lp)
 
                 blp = FrameLayout.LayoutParams(dp(42), dp(42))
                 blp.gravity = Gravity.CENTER
@@ -1475,7 +1558,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         et.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
         et.setTextColor(colors["text"])
         et.setHintTextColor(colors["subtext"])
-        et.setBackground(make_round_bg(colors["card"], 11))
+        et.setBackground(make_round_bg(colors["card"], 11, colors["border"], 1.0))
         et.setPadding(dp(12), dp(10), dp(12), dp(10))
         et.setSingleLine(True)
         return et
@@ -1491,7 +1574,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         def refresh(cur):
             for val, tv in buttons:
                 active = val == cur
-                tv.setBackground(make_round_bg(colors["accent"] if active else colors["card"], 15))
+                tv.setBackground(
+                    make_round_bg(
+                        colors["accent"] if active else colors["card"],
+                        15,
+                        colors["accent_deep"] if active else colors["border"],
+                        0.8,
+                    )
+                )
                 tv.setTextColor(colors["accent_text"] if active else colors["text"])
 
         for val, label in options:
@@ -1533,7 +1623,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             "selected_tags": list(init_tags),
         }
 
-        container.addView(self._make_section_label(ctx, colors, "文件夹（自动对应 Topic 话题 · 长按可删）", top_dp=6, bottom_dp=5))
+        container.addView(self._make_section_label(ctx, colors, "文件夹（长按移除）", top_dp=6, bottom_dp=5))
 
         folder_scroll = HorizontalScrollView(ctx)
         folder_scroll.setHorizontalScrollBarEnabled(False)
@@ -1555,7 +1645,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         thlp.bottomMargin = dp(5)
 
         tag_lbl = TextView(ctx)
-        tag_lbl.setText("#标签（写入文件名 → Caption 索引 · 长按删除）")
+        tag_lbl.setText("#标签（长按移除）")
         tag_lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         tag_lbl.setTypeface(Typeface.DEFAULT_BOLD)
         tag_lbl.setTextColor(colors["subtext"])
@@ -1602,13 +1692,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         preview_card = LinearLayout(ctx)
         preview_card.setOrientation(LinearLayout.VERTICAL)
-        preview_card.setBackground(make_round_bg(colors["card"], 11))
+        preview_card.setBackground(make_round_bg(colors["card"], 12, colors["border"], 1.0))
         preview_card.setPadding(dp(12), dp(9), dp(12), dp(9))
         pclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         pclp.topMargin = dp(10)
 
         prev_title = TextView(ctx)
-        prev_title.setText("最终 Caption 预览（配合 tg-up）：")
+        prev_title.setText("归档预览")
         prev_title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
         prev_title.setTextColor(colors["subtext"])
         preview_card.addView(prev_title)
@@ -1636,10 +1726,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             state["folder"] = f
             if eff_tags:
                 prefix = " ".join(f"#{t}" for t in eff_tags)
-                prev_caption.setText(f"{prefix} IMG_2501 42.5 MB")
+                prev_caption.setText(f"{prefix} · {f}")
             else:
-                prev_caption.setText("IMG_2501 42.5 MB")
-            prev_topic.setText(f"↳ 隔离下载防抢跑 → 移入 /tg/{f}/ → tg-up 自动归入话题「{f}」")
+                prev_caption.setText(f"归档目录：/{f}/")
+            prev_topic.setText(f"自动归入话题「{f}」")
 
         def render_folders():
             folder_row.removeAllViews()
@@ -1655,7 +1745,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
                 tv.setTypeface(Typeface.DEFAULT_BOLD)
                 tv.setPadding(dp(12), dp(7), dp(12), dp(7))
-                tv.setBackground(make_round_bg(colors["accent"] if active else colors["card"], 14))
+                tv.setBackground(
+                    make_round_bg(
+                        colors["accent"] if active else colors["card"],
+                        14,
+                        colors["accent_deep"] if active else colors["border"],
+                        0.8,
+                    )
+                )
                 tv.setTextColor(colors["accent_text"] if active else colors["text"])
                 lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.setMargins(0, 0, dp(7), 0)
@@ -1704,13 +1801,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 tv.setTypeface(Typeface.DEFAULT_BOLD)
                 tv.setPadding(dp(12), dp(7), dp(12), dp(7))
                 if active:
-                    tv.setBackground(make_round_bg(colors["accent"], 14))
+                    tv.setBackground(make_round_bg(colors["accent"], 14, colors["accent_deep"], 0.8))
                     tv.setTextColor(colors["accent_text"])
                 elif is_msg:
                     tv.setBackground(make_round_bg(colors["gold_bg"], 14, colors["gold_border"], 1))
                     tv.setTextColor(colors["gold_text"])
                 else:
-                    tv.setBackground(make_round_bg(colors["card"], 14))
+                    tv.setBackground(make_round_bg(colors["card"], 14, colors["border"], 0.8))
                     tv.setTextColor(colors["text"])
 
                 lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1782,8 +1879,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._show_items_picker_sheet(
             items,
             [],
-            title_text=f"已原生选中 {len(items)} 条消息",
-            subtitle_text="直接复用 Telegram 官方多选，选好目录和 #标签 即可一键推送到 VPS",
+            title_text=f"已选 {len(items)} 项",
+            subtitle_text="选择归档目录与标签",
             on_submitted=lambda: self._clear_native_selection(chat_activity),
         )
         self._sync_libraries_async()
@@ -1805,7 +1902,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self,
         items: List[Dict[str, Any]],
         msg_tags: List[str],
-        title_text: str = "下载到 VPS",
+        title_text: str = "收藏到 Helios",
         subtitle_text: str = "",
         on_submitted=None,
     ):
@@ -1831,35 +1928,42 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 hlp.bottomMargin = dp(12)
                 root.addView(handle, hlp)
 
+                # SunBloom Crisp White Hero Card with Sunflower
                 hdr = LinearLayout(activity)
                 hdr.setOrientation(LinearLayout.HORIZONTAL)
                 hdr.setGravity(Gravity.CENTER_VERTICAL)
+                hdr.setBackground(make_round_bg(colors["card"], 16, colors["border"], 1.0))
+                hdr.setPadding(dp(14), dp(12), dp(14), dp(12))
+
+                hdr_left = LinearLayout(activity)
+                hdr_left.setOrientation(LinearLayout.VERTICAL)
+                hdr_left.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+
                 t_tv = TextView(activity)
                 t_tv.setText(title_text)
                 t_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
                 t_tv.setTypeface(Typeface.DEFAULT_BOLD)
                 t_tv.setTextColor(colors["text"])
-                t_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                hdr.addView(t_tv)
-
-                badge = TextView(activity)
-                badge.setText("⚡ 本地缓存秒开")
-                badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                badge.setTypeface(Typeface.DEFAULT_BOLD)
-                badge.setTextColor(colors["green_text"])
-                badge.setBackground(make_round_bg(colors["green_bg"], 10))
-                badge.setPadding(dp(9), dp(4), dp(9), dp(4))
-                hdr.addView(badge)
-                root.addView(hdr)
+                hdr_left.addView(t_tv)
 
                 sub_tv = TextView(activity)
-                sub_tv.setText(subtitle_text or f"{items[0]['chat_title']} · 消息 #{items[0]['msg_id']}")
+                sub_tv.setText(subtitle_text or f"{items[0]['chat_title']} · #{items[0]['msg_id']}")
                 sub_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
                 sub_tv.setTextColor(colors["subtext"])
                 slp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                slp.topMargin = dp(3)
-                slp.bottomMargin = dp(6)
-                root.addView(sub_tv, slp)
+                slp.topMargin = dp(2)
+                hdr_left.addView(sub_tv, slp)
+                hdr.addView(hdr_left)
+
+                flower_iv = ImageView(activity)
+                flower_iv.setImageBitmap(make_sunflower_bitmap(40))
+                flp_img = LinearLayout.LayoutParams(dp(42), dp(42))
+                flp_img.leftMargin = dp(10)
+                hdr.addView(flower_iv, flp_img)
+
+                hdr_lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                hdr_lp.bottomMargin = dp(10)
+                root.addView(hdr, hdr_lp)
 
                 cid_0 = int(items[0].get("chat_id") or 0)
                 ctitle_0 = str(items[0].get("chat_title") or "")
@@ -1901,12 +2005,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 root.addView(dedup_cb, dlp)
 
                 cta = TextView(activity)
-                cta.setText(f"确认下载 {len(items)} 条到 VPS" if len(items) > 1 else "确认下载到 VPS")
+                cta.setText(f"确认归档 {len(items)} 项 🌱" if len(items) > 1 else "确认归档 🌱")
                 cta.setGravity(Gravity.CENTER)
                 cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5)
                 cta.setTypeface(Typeface.DEFAULT_BOLD)
                 cta.setTextColor(colors["accent_text"])
-                cta.setBackground(make_round_bg(colors["accent"], 14))
+                cta.setBackground(make_round_bg(colors["accent"], 14, colors["accent_deep"], 0.8))
                 cta.setPadding(dp(16), dp(13), dp(16), dp(13))
 
                 def on_go(_v):
@@ -1970,37 +2074,59 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 hlp.bottomMargin = dp(10)
                 root.addView(handle, hlp)
 
+                # SunBloom Crisp Hero Card
                 hdr = LinearLayout(activity)
                 hdr.setOrientation(LinearLayout.HORIZONTAL)
                 hdr.setGravity(Gravity.CENTER_VERTICAL)
-                title_tv = TextView(activity)
-                title_tv.setText("VPS 下载工作台")
-                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
-                title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                title_tv.setTextColor(colors["text"])
-                title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                hdr.addView(title_tv)
+                hdr.setBackground(make_round_bg(colors["card"], 16, colors["border"], 1.0))
+                hdr.setPadding(dp(14), dp(12), dp(14), dp(12))
+
+                hdr_left = LinearLayout(activity)
+                hdr_left.setOrientation(LinearLayout.VERTICAL)
+                hdr_left.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
 
                 route_badge = TextView(activity)
-                route_badge.setText(f"⚡ {self.last_route_label}")
-                route_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                route_badge.setText(f"● {self.last_route_label}")
+                route_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
                 route_badge.setTypeface(Typeface.DEFAULT_BOLD)
                 route_badge.setTextColor(colors["green_text"])
-                route_badge.setBackground(make_round_bg(colors["green_bg"], 10))
-                route_badge.setPadding(dp(9), dp(4), dp(9), dp(4))
-                hdr.addView(route_badge)
+                route_badge.setBackground(make_round_bg(colors["green_bg"], 10, colors["green_border"], 0.8))
+                route_badge.setPadding(dp(8), dp(3), dp(8), dp(3))
+                rblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                rblp.bottomMargin = dp(5)
+                hdr_left.addView(route_badge, rblp)
+
+                title_tv = TextView(activity)
+                title_tv.setText("Helios 拾光")
+                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17.5)
+                title_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                title_tv.setTextColor(colors["text"])
+                hdr_left.addView(title_tv)
+
+                sub_hdr = TextView(activity)
+                sub_hdr.setText(f"{chat_title} · 媒体归档" if chat_id else "优雅的频道媒体收藏与整理工具")
+                sub_hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                sub_hdr.setTextColor(colors["subtext"])
+                hdr_left.addView(sub_hdr)
+                hdr.addView(hdr_left)
+
+                flower_iv = ImageView(activity)
+                flower_iv.setImageBitmap(make_sunflower_bitmap(46))
+                flp_img = LinearLayout.LayoutParams(dp(48), dp(48))
+                flp_img.leftMargin = dp(10)
+                hdr.addView(flower_iv, flp_img)
                 root.addView(hdr)
 
-                # 3 Clean Tabs
+                # 3 SunBloom Pill Tabs
                 tab_bar = LinearLayout(activity)
                 tab_bar.setOrientation(LinearLayout.HORIZONTAL)
-                tab_bar.setBackground(make_round_bg(colors["card"], 12))
+                tab_bar.setBackground(make_round_bg(colors["track"], 12, colors["border"], 0.8))
                 tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
                 tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 tblp.topMargin = dp(10)
                 tblp.bottomMargin = dp(10)
 
-                tab_labels = ["频道/索引下载", "实时队列", "标签/设置"]
+                tab_labels = ["批量归档", "传输队列", "设置"]
                 tab_views = []
                 content_host = FrameLayout(activity)
 
@@ -2055,54 +2181,38 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             box.addView(tip)
             return box
 
-        sub = TextView(ctx)
-        sub.setText(f"当前频道：{chat_title} · 直调 Telegram 官方倒排索引")
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-        sub.setTextColor(colors["subtext"])
-        box.addView(sub)
-
         if prefill_query:
             link_banner = TextView(ctx)
-            link_banner.setText(f"🔗 已同步官方搜索词：「{prefill_query}」")
+            link_banner.setText(f"🌱 已同步搜索词：{prefill_query}")
             link_banner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             link_banner.setTypeface(Typeface.DEFAULT_BOLD)
             link_banner.setTextColor(colors["green_text"])
-            link_banner.setBackground(make_round_bg(colors["green_bg"], 9))
+            link_banner.setBackground(make_round_bg(colors["green_bg"], 9, colors["green_border"], 0.8))
             link_banner.setPadding(dp(10), dp(6), dp(10), dp(6))
             lblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lblp.topMargin = dp(6)
+            lblp.topMargin = dp(4)
             box.addView(link_banner, lblp)
-
-        hint_card = TextView(ctx)
-        hint_card.setText("💡 提示：想逐条看缩略图挑着下？先在频道长按视频进入官方多选，选完直接点右下角圆钮即可。")
-        hint_card.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-        hint_card.setTextColor(colors["subtext"])
-        hint_card.setBackground(make_round_bg(colors["card"], 9))
-        hint_card.setPadding(dp(10), dp(7), dp(10), dp(7))
-        hclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        hclp.topMargin = dp(6)
-        box.addView(hint_card, hclp)
 
         init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
 
         if has_preset:
             preset_badge = TextView(ctx)
-            preset_badge.setText(f"📌 已恢复本频道上次配置：/{init_folder}/" + (" " + " ".join(f"#{t}" for t in init_tags) if init_tags else ""))
+            preset_badge.setText(f"已恢复本频道配置：/{init_folder}/" + (" " + " ".join(f"#{t}" for t in init_tags) if init_tags else ""))
             preset_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
             preset_badge.setTypeface(Typeface.DEFAULT_BOLD)
             preset_badge.setTextColor(colors["green_text"])
-            preset_badge.setBackground(make_round_bg(colors["green_bg"], 9))
+            preset_badge.setBackground(make_round_bg(colors["green_bg"], 9, colors["green_border"], 0.8))
             preset_badge.setPadding(dp(10), dp(5), dp(10), dp(5))
             pblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             pblp.topMargin = dp(6)
             box.addView(preset_badge, pblp)
 
-        box.addView(self._make_section_label(ctx, colors, "可选：按关键词/#标签索引筛选（留空 = 直接下载全频道）", top_dp=10, bottom_dp=4))
-        kw_input = self._make_edit_text(ctx, colors, "留空可直接下载全频道；输入 #标签 则独立调用索引", prefill_query)
+        box.addView(self._make_section_label(ctx, colors, "筛选词（留空归档全频道）", top_dp=10, bottom_dp=4))
+        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 或关键词，留空归档全部", prefill_query)
         box.addView(kw_input)
 
         state = {"media_type": init_mt, "count": 20}
-        box.addView(self._make_section_label(ctx, colors, "媒体类型 & 数量上限", top_dp=10, bottom_dp=5))
+        box.addView(self._make_section_label(ctx, colors, "媒体与数量", top_dp=10, bottom_dp=5))
         box.addView(
             self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
         )
@@ -2129,12 +2239,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(dedup_cb, dlp)
 
         cta = TextView(ctx)
-        cta.setText("下载全频道 / 按输入关键词索引下载")
+        cta.setText("开始归档 🌱")
         cta.setGravity(Gravity.CENTER)
         cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
         cta.setTypeface(Typeface.DEFAULT_BOLD)
         cta.setTextColor(colors["accent_text"])
-        cta.setBackground(make_round_bg(colors["accent"], 14))
+        cta.setBackground(make_round_bg(colors["accent"], 14, colors["accent_deep"], 0.8))
         cta.setPadding(dp(14), dp(12), dp(14), dp(12))
 
         def on_submit(_v):
@@ -2224,7 +2334,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                         for t in tasks[:20]:
                             card = LinearLayout(ctx)
                             card.setOrientation(LinearLayout.VERTICAL)
-                            card.setBackground(make_round_bg(colors["card"], 12))
+                            card.setBackground(make_round_bg(colors["card"], 12, colors["border"], 1.0))
                             card.setPadding(dp(12), dp(10), dp(12), dp(10))
                             clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                             clp.bottomMargin = dp(8)
@@ -2243,7 +2353,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             st_map = {
                                 "pending": "排队中",
                                 "running": f"{t.get('progress', 0):.0f}%",
-                                "completed": "✓ 已交接 tg-up",
+                                "completed": "✓ 已归档",
                                 "failed": "失败",
                                 "canceled": "已取消",
                             }
@@ -2347,28 +2457,28 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         update_summary()
 
-        box.addView(self._make_section_label(ctx, colors, "VPS 连接配置（保存后自动持久化，更新插件不丢失）", top_dp=10, bottom_dp=4))
+        box.addView(self._make_section_label(ctx, colors, "服务连接", top_dp=10, bottom_dp=4))
 
-        p_input = self._make_edit_text(ctx, colors, "首选地址（如 http://100.x.x.x:8090）", str(self.get_setting("primary_url", "")))
+        p_input = self._make_edit_text(ctx, colors, "首选地址（内网）", str(self.get_setting("primary_url", "")))
         box.addView(p_input)
 
-        f_input = self._make_edit_text(ctx, colors, "备用地址（如 http://公网IP:8090）", str(self.get_setting("fallback_url", "")))
+        f_input = self._make_edit_text(ctx, colors, "备用地址（公网）", str(self.get_setting("fallback_url", "")))
         filp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         filp.topMargin = dp(6)
         box.addView(f_input, filp)
 
-        t_input = self._make_edit_text(ctx, colors, "API_TOKEN 访问密钥", str(self.get_setting("api_token", "")))
+        t_input = self._make_edit_text(ctx, colors, "访问密钥 (API_TOKEN)", str(self.get_setting("api_token", "")))
         tilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         tilp.topMargin = dp(6)
         box.addView(t_input, tilp)
 
         save_cfg_btn = TextView(ctx)
-        save_cfg_btn.setText("💾 保存并持久化配置（防更新重置）")
+        save_cfg_btn.setText("保存配置")
         save_cfg_btn.setGravity(Gravity.CENTER)
         save_cfg_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
         save_cfg_btn.setTypeface(Typeface.DEFAULT_BOLD)
         save_cfg_btn.setTextColor(colors["accent_text"])
-        save_cfg_btn.setBackground(make_round_bg(colors["accent"], 10))
+        save_cfg_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
         save_cfg_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
         scblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         scblp.topMargin = dp(8)
@@ -2391,24 +2501,24 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         brlp.bottomMargin = dp(12)
 
         sync_btn = TextView(ctx)
-        sync_btn.setText("🔄 同步 VPS 标签库")
+        sync_btn.setText("同步云端库")
         sync_btn.setGravity(Gravity.CENTER)
         sync_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         sync_btn.setTypeface(Typeface.DEFAULT_BOLD)
         sync_btn.setTextColor(colors["text"])
-        sync_btn.setBackground(make_round_bg(colors["card"], 10))
+        sync_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
         sync_btn.setPadding(dp(10), dp(10), dp(10), dp(10))
         sblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
         sblp.rightMargin = dp(6)
         btn_row.addView(sync_btn, sblp)
 
         ping_btn = TextView(ctx)
-        ping_btn.setText("🧪 测试双线连通")
+        ping_btn.setText("测试连通")
         ping_btn.setGravity(Gravity.CENTER)
         ping_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         ping_btn.setTypeface(Typeface.DEFAULT_BOLD)
         ping_btn.setTextColor(colors["accent_text"])
-        ping_btn.setBackground(make_round_bg(colors["accent"], 10))
+        ping_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
         ping_btn.setPadding(dp(10), dp(10), dp(10), dp(10))
         pblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
         pblp.leftMargin = dp(6)

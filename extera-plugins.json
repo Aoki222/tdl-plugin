@@ -1,25 +1,25 @@
 {
   "schema": 1,
   "name": "Aoki222 Plugins",
-  "description": "exteraGram / AyuGram VPS 快捷下载插件仓库",
+  "description": "Helios 拾光 · 日系清新向日葵频道媒体归档插件",
   "author": "Aoki222",
   "homepage": "https://github.com/Aoki222/tdl-plugin",
   "plugins": [
     {
       "id": "vps_tdl_downloader",
-      "name": "VPS 快捷下载 (tdl)",
-      "description": "v3.2 按频道记忆配置（文件夹/#标签/媒体类型/查重）+ 手机与 VPS SQLite 双向同步 + 下载与索引解耦。",
+      "name": "Helios 拾光",
+      "description": "优雅的频道媒体收藏与整理工具。",
       "author": "Aoki222",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "2c2046a170bf7adbc78bad00f33e68161ada35e048ccc80282a911a4191603bb",
-      "size": 103355,
-      "updated_at": "2026-12-11T12:44:38Z"
+      "sha256": "9f31cff20d909d76c23e1c854fa80cc50938931ad73294caecbaa4d528fa9a69",
+      "size": 107120,
+      "updated_at": "2026-12-11T12:55:31Z"
     }
   ]
 }
