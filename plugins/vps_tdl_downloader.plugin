@@ -1,8 +1,8 @@
 __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
-__description__ = "100% 复用 Telegram 官方搜索与原生多选 + 直调官方 TL_messages_search + 42dp 原生圆钮 + 自动写 #标签 衔接 tg-up（支持仓库更新防重置持久化）。"
+__description__ = "下载与索引完全解耦：单条/原生多选/全频道直下直达 VPS；官方索引搜索独立按需调用（带自动回退兜底与防重置持久化）。"
 __author__ = "Aoki222"
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -1133,6 +1133,24 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             return TLRPC.TL_inputMessagesFilterMusic()
         return TLRPC.TL_inputMessagesFilterEmpty()
 
+    def _toast_info(self, msg: str):
+        try:
+            run_on_ui_thread(lambda m=str(msg): BulletinHelper.show_info(m))
+        except Exception:
+            pass
+
+    def _toast_success(self, msg: str):
+        try:
+            run_on_ui_thread(lambda m=str(msg): BulletinHelper.show_success(m))
+        except Exception:
+            pass
+
+    def _toast_error(self, msg: str):
+        try:
+            run_on_ui_thread(lambda m=str(msg): BulletinHelper.show_error(m))
+        except Exception:
+            pass
+
     def _search_official_and_push(
         self,
         dialog_id: int,
@@ -1147,13 +1165,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         dedup: bool,
     ):
         """
-        100% Native Telegram Search Index via TLRPC.TL_messages_search + send_request!
-        Paginates directly against Telegram servers, then hands exact msg_id list to VPS.
+        Independent Official Telegram Search Index via TLRPC.TL_messages_search.
+        Falls back cleanly to VPS search if InputPeer/RPC fails so tasks never get lost.
         """
         clean_folder = sanitize_folder_name(folder)
         clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
         self._record_local_usage(clean_folder, clean_tags)
         kw = keyword.strip()
+
+        if not kw:
+            # Empty keyword = direct whole-channel download, no index search needed
+            self._submit_vps_search_fallback(chat_id, "", target_count, clean_folder, clean_tags, media_type, dedup)
+            return
 
         mc = get_messages_controller()
         peer = None
@@ -1164,79 +1187,91 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 peer = None
 
         if peer is None:
-            # Fallback to VPS search only if InputPeer cannot be resolved
+            self._toast_info("未获取到频道 Peer，自动切换 VPS 检索...")
             self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
             return
 
-        BulletinHelper.show_info(f"正在通过 Telegram 官方索引检索「{kw or '全部媒体'}」...")
+        self._toast_info(f"正在通过 Telegram 官方索引检索「{kw}」...")
         collected: List[Dict[str, Any]] = []
         seen_ids = set()
 
         def fetch_page(offset_id: int):
-            req = TLRPC.TL_messages_search()
-            req.peer = peer
-            req.q = kw
-            req.filter = self._tl_media_filter(media_type)
-            req.offset_id = offset_id
-            req.add_offset = 0
-            req.limit = 100 if (target_count == 0 or (target_count - len(collected)) > 100) else max(1, target_count - len(collected))
-            req.max_id = 0
-            req.min_id = 0
-            req.hash = 0
+            try:
+                req = TLRPC.TL_messages_search()
+                req.peer = peer
+                req.q = kw
+                req.filter = self._tl_media_filter(media_type)
+                req.offset_id = offset_id
+                req.add_offset = 0
+                req.limit = 100 if (target_count == 0 or (target_count - len(collected)) > 100) else max(1, target_count - len(collected))
+                req.max_id = 0
+                req.min_id = 0
+                req.hash = 0
+            except Exception as e:
+                self._toast_info(f"官方索引构造异常({e})，自动改用 VPS 检索...")
+                self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
+                return
 
             def on_resp(response, error):
-                if error is not None:
-                    err_txt = str(getattr(error, "text", error))
-                    BulletinHelper.show_error(f"TG 官方索引检索失败: {err_txt}")
-                    return
+                try:
+                    if error is not None:
+                        err_txt = str(getattr(error, "text", error))
+                        self._toast_info(f"官方索引返回异常({err_txt})，自动改用 VPS 检索...")
+                        self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
+                        return
 
-                msgs = list(getattr(response, "messages", []) or [])
-                if not msgs:
-                    finish_collect()
-                    return
+                    msgs = list(getattr(response, "messages", []) or [])
+                    if not msgs:
+                        finish_collect()
+                        return
 
-                last_id = 0
-                for m in msgs:
-                    try:
-                        mid = int(m.id)
-                        last_id = mid
-                        if mid <= 0 or mid in seen_ids:
-                            continue
-                        # Skip pure text messages when media_type is "all" unless they actually have media
-                        if media_type != "all" or getattr(m, "media", None) is not None:
-                            seen_ids.add(mid)
-                            collected.append(
-                                {
-                                    "chat_id": chat_id,
-                                    "msg_id": mid,
-                                    "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{chat_id}/{mid}",
-                                }
-                            )
-                    except Exception:
-                        pass
+                    last_id = 0
+                    for m in msgs:
+                        try:
+                            mid = int(m.id)
+                            last_id = mid
+                            if mid <= 0 or mid in seen_ids:
+                                continue
+                            if media_type != "all" or getattr(m, "media", None) is not None:
+                                seen_ids.add(mid)
+                                collected.append(
+                                    {
+                                        "chat_id": chat_id,
+                                        "msg_id": mid,
+                                        "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{chat_id}/{mid}",
+                                    }
+                                )
+                        except Exception:
+                            pass
 
-                need_more = (target_count == 0 or len(collected) < target_count) and len(msgs) >= 50 and last_id > 0
-                # Safety cap at 2000 items per single batch
-                if need_more and len(collected) < 2000:
-                    fetch_page(last_id)
-                else:
-                    finish_collect()
+                    need_more = (target_count == 0 or len(collected) < target_count) and len(msgs) >= 50 and last_id > 0
+                    if need_more and len(collected) < 2000:
+                        fetch_page(last_id)
+                    else:
+                        finish_collect()
+                except Exception as cb_err:
+                    self._toast_info(f"官方索引解析异常({cb_err})，自动改用 VPS 检索...")
+                    self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
 
-            send_request(req, on_resp)
+            try:
+                send_request(req, on_resp)
+            except Exception as sr_err:
+                self._toast_info(f"官方索引发送失败({sr_err})，自动改用 VPS 检索...")
+                self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
 
         def finish_collect():
             if not collected:
-                BulletinHelper.show_info(f"官方索引未命中匹配「{kw}」的媒体消息")
+                self._toast_info(f"官方索引未命中「{kw}」，改用 VPS 检索...")
+                self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
                 return
             batch = collected[:target_count] if target_count > 0 else collected
-            lbl = kw if kw else chat_title
             self._submit_items(
                 batch,
                 clean_folder,
                 clean_tags,
                 media_type,
                 dedup,
-                title=f"[{clean_folder}] {lbl} ({len(batch)} 条)",
+                title=f"[{clean_folder}] {kw} ({len(batch)} 条)",
             )
 
         fetch_page(0)
@@ -1273,11 +1308,11 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 msg = res.get("message") or "已加入 VPS 队列"
                 tag_str = (" " + " ".join(f"#{t}" for t in clean_tags)) if clean_tags else ""
                 if res.get("all_skipped"):
-                    BulletinHelper.show_info(msg)
+                    self._toast_info(msg)
                 else:
-                    BulletinHelper.show_success(f"{msg} → /tg/{clean_folder}/{tag_str} ({route})")
+                    self._toast_success(f"{msg} → /tg/{clean_folder}/{tag_str} ({route})")
             except Exception as e:
-                BulletinHelper.show_error(f"推送失败: {e}")
+                self._toast_error(f"推送失败: {e}")
 
         run_on_queue(worker)
 
@@ -1308,9 +1343,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 res, route = self._api_request("POST", "/api/tasks/search", payload)
                 self.has_running_tasks = True
                 self._refresh_fab_dots()
-                BulletinHelper.show_success(f"{res.get('message', '已提交任务')} ({route})")
+                self._toast_success(f"{res.get('message', '已提交任务')} ({route})")
             except Exception as e:
-                BulletinHelper.show_error(f"提交失败: {e}")
+                self._toast_error(f"提交失败: {e}")
 
         run_on_queue(worker)
 
@@ -1849,7 +1884,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 tblp.topMargin = dp(10)
                 tblp.bottomMargin = dp(10)
 
-                tab_labels = ["官方索引批下", "实时队列", "标签/设置"]
+                tab_labels = ["频道/索引下载", "实时队列", "标签/设置"]
                 tab_views = []
                 content_host = FrameLayout(activity)
 
@@ -1932,8 +1967,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         hclp.topMargin = dp(6)
         box.addView(hint_card, hclp)
 
-        box.addView(self._make_section_label(ctx, colors, "官方索引关键词 / #标签（留空 = 全频道）", top_dp=10, bottom_dp=4))
-        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 / 关键词，或留空下载全频道", prefill_query)
+        box.addView(self._make_section_label(ctx, colors, "可选：按关键词/#标签索引筛选（留空 = 直接下载全频道）", top_dp=10, bottom_dp=4))
+        kw_input = self._make_edit_text(ctx, colors, "留空可直接下载全频道；输入 #标签 则独立调用索引", prefill_query)
         box.addView(kw_input)
 
         state = {"media_type": self._get_media_type_key(), "count": 20}
@@ -1964,7 +1999,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(dedup_cb, dlp)
 
         cta = TextView(ctx)
-        cta.setText("用 TG 官方索引匹配并推送到 VPS")
+        cta.setText("下载全频道 / 按输入关键词索引下载")
         cta.setGravity(Gravity.CENTER)
         cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
         cta.setTypeface(Typeface.DEFAULT_BOLD)
@@ -1976,9 +2011,19 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             kw = str(kw_input.getText().toString()).strip()
             folder, tags = get_picker()
             sheet.dismiss()
-            self._search_official_and_push(
-                dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], bool(dedup_cb.isChecked())
-            )
+            if kw:
+                # Independent index search mode (with automatic VPS fallback)
+                self._search_official_and_push(
+                    dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], bool(dedup_cb.isChecked())
+                )
+            else:
+                # Direct whole-channel download (decoupled from search index)
+                clean_folder = sanitize_folder_name(folder)
+                clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
+                self._record_local_usage(clean_folder, clean_tags)
+                self._submit_vps_search_fallback(
+                    chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], bool(dedup_cb.isChecked())
+                )
 
         cta.setOnClickListener(OnClickListener(on_submit))
         box.addView(cta)
