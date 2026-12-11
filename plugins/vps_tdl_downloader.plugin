@@ -522,7 +522,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="default_folder",
                 text="默认保存文件夹",
                 default="default",
-                subtext="对应 VPS 目标子目录（若配合 tg-up 将自动映射为 Topic 话题名）",
+                subtext="对应目标归档目录与 Topic 话题名",
                 icon="msg_folders",
             ),
             Selector(
