@@ -1,14 +1,13 @@
 __id__ = "vps_tdl_downloader"
 __name__ = "VPS 快捷下载 (tdl)"
-__description__ = "右下角悬浮圆钮 + 四合一工作台 + 单击视频置顶直下 + 本地缓存秒开 #标签库（自动写入文件名衔接 tg-up Caption 索引与 Topic 话题）。"
+__description__ = "100% 复用 Telegram 官方搜索与原生多选 + 直调官方 TL_messages_search + 42dp 原生圆钮 + 自动写 #标签 衔接 tg-up（支持仓库更新防重置持久化）。"
 __author__ = "Aoki222"
-__version__ = "2.3.0"
+__version__ = "3.0.0"
 __min_version__ = "11.12.0"
 
 import json
 import os
 import re
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from android_utils import OnClickListener, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
-from client_utils import get_last_fragment, run_on_queue
+from client_utils import get_last_fragment, get_messages_controller, run_on_queue, send_request
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Input, Selector, Switch, Text
 
@@ -29,7 +28,6 @@ except Exception:
     get_method = None
     HAS_HOOK_API = False
 
-# Android & Telegram native UI classes via Chaquopy
 from java import dynamic_proxy, jarray, jfloat
 from android.graphics import Color, PorterDuff, PorterDuffColorFilter, Typeface
 from android.graphics.drawable import Drawable, GradientDrawable, LayerDrawable
@@ -48,6 +46,7 @@ from android.widget import (
     TextView,
 )
 from org.telegram.messenger import AndroidUtilities, ApplicationLoader
+from org.telegram.tgnet import TLRPC
 from org.telegram.ui.ActionBar import BottomSheet, Theme
 
 HASHTAG_RE = re.compile(r"#([\w\u4e00-\u9fa5]+)")
@@ -61,10 +60,10 @@ MEDIA_OPTIONS = [
 ]
 
 COUNT_OPTIONS = [
-    (10, "10 个"),
-    (20, "20 个"),
-    (50, "50 个"),
-    (0, "全量"),
+    (20, "20 条"),
+    (50, "50 条"),
+    (100, "100 条"),
+    (0, "全部"),
 ]
 
 
@@ -131,7 +130,6 @@ def get_theme_colors() -> Dict[str, int]:
         "gold_text": Color.parseColor("#B45309"),
         "green_bg": Color.parseColor("#ECFDF5"),
         "green_text": Color.parseColor("#047857"),
-        "badge_red": Color.parseColor("#EF4444"),
         "dot_green": Color.parseColor("#22C55E"),
     }
 
@@ -172,24 +170,6 @@ def merge_unique(primary: List[str], secondary: List[str]) -> List[str]:
     return out
 
 
-def format_size_bytes(size: int) -> str:
-    val = float(max(0, size or 0))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if unit == "TB" or val < 1024:
-            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
-        val /= 1024.0
-    return "0 B"
-
-
-def format_short_date(ts: int) -> str:
-    if not ts:
-        return ""
-    try:
-        return time.strftime("%m-%d", time.localtime(int(ts)))
-    except Exception:
-        return ""
-
-
 class SimpleTextWatcher(dynamic_proxy(TextWatcher)):
     def __init__(self, on_change):
         super().__init__()
@@ -221,8 +201,8 @@ class SimpleLongClickListener(dynamic_proxy(View.OnLongClickListener)):
         return True
 
 
-class ChatActivityFabHook(MethodHook):
-    """Injects a symmetric bottom-right circular FAB into ChatActivity for one-hand thumb-zone control."""
+class ChatActivityCreateHook(MethodHook):
+    """Mounts the 42dp native FAB + ActionBar download icon on ChatActivity."""
 
     def __init__(self, plugin: "VPSTDLDownloaderPlugin"):
         super().__init__()
@@ -242,13 +222,53 @@ class ChatActivityFabHook(MethodHook):
             pass
 
 
+class ChatActivitySearchHook(MethodHook):
+    """Captures active official search query when user searches or taps a #hashtag in ChatActivity."""
+
+    def __init__(self, plugin: "VPSTDLDownloaderPlugin"):
+        super().__init__()
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        try:
+            chat_activity = param.thisObject
+            if chat_activity is None or not param.args:
+                return
+            q = param.args[0]
+            if q is not None:
+                text = str(q).strip()
+                did = int(chat_activity.getDialogId())
+                if text:
+                    self.plugin.dialog_search_queries[did] = text
+        except Exception:
+            pass
+
+
 class VPSTDLDownloaderPlugin(BasePlugin):
+    PERSIST_KEYS = [
+        "primary_url",
+        "fallback_url",
+        "api_token",
+        "show_fab",
+        "show_header_btn",
+        "remember_last",
+        "default_folder",
+        "default_media_type",
+        "default_dedup",
+        "default_group",
+        "default_threads",
+        "last_folder",
+        "last_tags_json",
+        "cache_folders_json",
+        "cache_tags_json",
+    ]
+
     def __init__(self):
         super().__init__()
-        self.basket: List[Dict[str, Any]] = []
         self.last_route_label: str = "未连接"
         self.has_running_tasks: bool = False
-        self._fab_entries: List[Tuple[Any, Any, Any]] = []  # (fab_container, badge_tv, dot_view)
+        self.dialog_search_queries: Dict[int, str] = {}
+        self._fab_entries: List[Tuple[Any, Any]] = []  # (wrap, dot)
 
     def _safe_add_menu(
         self,
@@ -261,8 +281,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         priority: Optional[int] = None,
         on_long_click=None,
     ):
-        """Register menu item with automatic fallback for older exteraGram/AyuGram SDK versions."""
-        full_kw: Dict[str, Any] = {
+        kw: Dict[str, Any] = {
             "menu_type": menu_type,
             "item_id": item_id,
             "text": text,
@@ -270,13 +289,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             "on_click": on_click,
         }
         if subtext:
-            full_kw["subtext"] = subtext
+            kw["subtext"] = subtext
         if priority is not None:
-            full_kw["priority"] = priority
+            kw["priority"] = priority
         if on_long_click is not None:
-            full_kw["on_long_click"] = on_long_click
+            kw["on_long_click"] = on_long_click
         try:
-            self.add_menu_item(MenuItemData(**full_kw))
+            self.add_menu_item(MenuItemData(**kw))
             return
         except Exception:
             pass
@@ -294,10 +313,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             pass
 
     def on_plugin_load(self):
-        # 0. Auto-restore persisted VPS config & local tag/folder cache if wiped by repo update
+        # 0. Auto-restore persisted settings & tag/folder library if cleared by repo update
         self._restore_settings_from_disk()
 
-        # 1. Message context menu (pinned to top via priority when supported)
+        # 1. Single-message context menu (pinned to top)
         self._safe_add_menu(
             menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
             item_id="vps_dl_now",
@@ -308,16 +327,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             on_click=self.on_download_single,
             on_long_click=self.on_download_single_quick,
         )
-        self._safe_add_menu(
-            menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
-            item_id="vps_add_basket",
-            text="加入待下清单",
-            icon="msg_add",
-            priority=99,
-            on_click=self.on_add_to_basket,
-        )
 
-        # 2. Global Drawer Menu (always accessible from app left drawer)
+        # 2. Global app drawer entry
         try:
             self._safe_add_menu(
                 menu_type=MenuItemType.DRAWER_MENU,
@@ -330,7 +341,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         except Exception:
             pass
 
-        # 3. Chat top action menu (single clean fallback entry)
+        # 3. Chat top overflow fallback entry
         self._safe_add_menu(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
             item_id="vps_chat_workbench",
@@ -340,8 +351,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             on_click=self.on_open_workbench_from_chat,
         )
 
-        # 4. Install bottom-right circular FAB hook on ChatActivity
-        self._install_fab_hook()
+        # 4. Install native UI & official search hooks
+        self._install_hooks()
 
         # 5. Warm up local cache from VPS in background
         self._sync_libraries_async()
@@ -350,7 +361,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._backup_settings_to_disk()
         self._fab_entries.clear()
 
-    def _install_fab_hook(self):
+    def _install_hooks(self):
         if not HAS_HOOK_API or get_method is None:
             return
         try:
@@ -358,9 +369,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             if m is None:
                 m = get_method("org.telegram.ui.ChatActivity", "createView")
             if m is not None:
-                self.hook_method(m, ChatActivityFabHook(self))
+                self.hook_method(m, ChatActivityCreateHook(self))
         except Exception:
             pass
+
+        # Hook official search methods to capture exact search keyword
+        for mname in ("openSearchWithText", "searchMessagesInChat"):
+            try:
+                sm = get_method("org.telegram.ui.ChatActivity", mname, "java.lang.String")
+                if sm is not None:
+                    self.hook_method(sm, ChatActivitySearchHook(self))
+            except Exception:
+                pass
 
     def create_settings(self) -> List[Any]:
         return [
@@ -387,26 +407,26 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 icon="msg_secret",
             ),
             Divider(),
-            Header(text="交互与默认偏好"),
+            Header(text="入口与默认偏好"),
             Switch(
                 key="show_fab",
-                text="显示右下角官方风格悬浮圆钮",
+                text="显示右下角 42dp 官方风格圆钮",
                 default=True,
-                subtext="42dp 原生质感圆钮，对齐在官方 ↓ 按钮正上方（重进频道生效）",
+                subtext="对齐在官方 ↓ 按钮正上方，支持原生多选接管（重进频道生效）",
                 icon="msg_download",
             ),
             Switch(
                 key="show_header_btn",
                 text="显示顶部栏原生下载图标",
                 default=True,
-                subtext="直接嵌在频道标题栏右上角 ⋮ 按钮旁边（重进频道生效）",
+                subtext="嵌在频道标题栏右上角 ⋮ 旁边（重进频道生效）",
                 icon="msg_download",
             ),
             Switch(
                 key="remember_last",
                 text="自动记住上次文件夹与 #标签",
                 default=True,
-                subtext="连续刷同一频道时省去重复勾选，抽屉内可一键清空",
+                subtext="连续刷同一频道时免重复勾选",
                 icon="msg_folders",
             ),
             Input(
@@ -427,7 +447,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="default_dedup",
                 text="启用 SQLite 数据库查重",
                 default=True,
-                subtext="根据 (频道ID, 消息ID) 自动跳过已下载项",
+                subtext="自动跳过已下载过的 (频道ID, 消息ID)",
                 icon="msg_archive",
             ),
             Switch(
@@ -446,31 +466,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             ),
             Divider(),
             Text(
-                text="tg-up 自动衔接说明",
-                subtext="下载至隔离目录 → 自动改名为 #标签 原文件名 → 移入 /downloads/tg/<文件夹>/ 由 tg-up 上传并自动建话题",
+                text="官方搜索 + tg-up 联动原理",
+                subtext="预览与筛选 100% 复用 Telegram 官方搜索/多选；批下直调官方 TL_messages_search 后推给 VPS 改名打 #标签 并由 tg-up 自动归类上传。",
                 icon="msg_info",
             ),
         ]
 
-    # ==================== Persistent File Backup (Survives Plugin Updates) ====================
-
-    PERSIST_KEYS = [
-        "primary_url",
-        "fallback_url",
-        "api_token",
-        "show_fab",
-        "show_header_btn",
-        "remember_last",
-        "default_folder",
-        "default_media_type",
-        "default_dedup",
-        "default_group",
-        "default_threads",
-        "last_folder",
-        "last_tags_json",
-        "cache_folders_json",
-        "cache_tags_json",
-    ]
+    # ==================== Persistent Backup (Survives Repo Updates) ====================
 
     def _get_persist_file_path(self) -> Optional[str]:
         try:
@@ -488,7 +490,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         if not path:
             return
         try:
-            # Only overwrite backup if current settings actually have meaningful connection info
             p_url = str(self.get_setting("primary_url", "")).strip()
             f_url = str(self.get_setting("fallback_url", "")).strip()
             tok = str(self.get_setting("api_token", "")).strip()
@@ -515,7 +516,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 snap = json.load(f)
             if not isinstance(snap, dict):
                 return
-            restored_any = False
+            restored = False
             for k in self.PERSIST_KEYS:
                 if k not in snap:
                     continue
@@ -523,8 +524,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 is_empty = cur is None or (isinstance(cur, str) and cur.strip() in ("", "[]"))
                 if is_empty and snap[k] not in (None, "", "[]"):
                     self.set_setting(k, snap[k])
-                    restored_any = True
-            if restored_any:
+                    restored = True
+            if restored:
                 try:
                     run_on_ui_thread(lambda: BulletinHelper.show_info("已自动恢复您的 VPS 配置与本地标签库"))
                 except Exception:
@@ -577,36 +578,29 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             self.set_setting("last_folder", clean_folder)
             self._save_json_list("last_tags_json", clean_tags)
         if clean_folder and clean_folder != "default":
-            folders = merge_unique([clean_folder], self._get_cached_folders())[:40]
-            self._save_json_list("cache_folders_json", folders)
+            self._save_json_list("cache_folders_json", merge_unique([clean_folder], self._get_cached_folders())[:40])
         if clean_tags:
-            all_tags = merge_unique(clean_tags, self._get_cached_tags())[:60]
-            self._save_json_list("cache_tags_json", all_tags)
+            self._save_json_list("cache_tags_json", merge_unique(clean_tags, self._get_cached_tags())[:60])
         self._backup_settings_to_disk()
 
     def _remove_cached_folder(self, folder: str):
-        folders = [f for f in self._get_cached_folders() if f != folder]
-        self._save_json_list("cache_folders_json", folders)
+        self._save_json_list("cache_folders_json", [f for f in self._get_cached_folders() if f != folder])
 
         def worker():
             try:
-                enc = urllib.parse.quote(folder, safe="")
-                self._api_request("DELETE", f"/api/folders/{enc}")
+                self._api_request("DELETE", f"/api/folders/{urllib.parse.quote(folder, safe='')}")
             except Exception:
                 pass
 
         run_on_queue(worker)
 
     def _remove_cached_tag(self, tag: str):
-        tags = [t for t in self._get_cached_tags() if t.lower() != tag.lower()]
-        self._save_json_list("cache_tags_json", tags)
-        last_tags = [t for t in self._get_last_tags() if t.lower() != tag.lower()]
-        self._save_json_list("last_tags_json", last_tags)
+        self._save_json_list("cache_tags_json", [t for t in self._get_cached_tags() if t.lower() != tag.lower()])
+        self._save_json_list("last_tags_json", [t for t in self._get_last_tags() if t.lower() != tag.lower()])
 
         def worker():
             try:
-                enc = urllib.parse.quote(tag, safe="")
-                self._api_request("DELETE", f"/api/tags/{enc}")
+                self._api_request("DELETE", f"/api/tags/{urllib.parse.quote(tag, safe='')}")
             except Exception:
                 pass
 
@@ -616,8 +610,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         clean = [sanitize_tag(t) for t in new_tags if sanitize_tag(t)]
         if not clean:
             return
-        merged = merge_unique(clean, self._get_cached_tags())[:60]
-        self._save_json_list("cache_tags_json", merged)
+        self._save_json_list("cache_tags_json", merge_unique(clean, self._get_cached_tags())[:60])
 
         def worker():
             try:
@@ -632,11 +625,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             changed = False
             try:
                 f_res, _ = self._api_request("GET", "/api/folders")
-                remote_folders = [
-                    str(f.get("name", "")).strip()
-                    for f in (f_res.get("folders") or [])
-                    if f.get("name")
-                ]
+                remote_folders = [str(f.get("name", "")).strip() for f in (f_res.get("folders") or []) if f.get("name")]
                 merged_f = merge_unique(remote_folders, self._get_cached_folders())[:40]
                 if merged_f != self._get_cached_folders():
                     self._save_json_list("cache_folders_json", merged_f)
@@ -646,11 +635,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
             try:
                 t_res, _ = self._api_request("GET", "/api/tags")
-                remote_tags = [
-                    str(t.get("tag", "")).strip()
-                    for t in (t_res.get("tags") or [])
-                    if t.get("tag")
-                ]
+                remote_tags = [str(t.get("tag", "")).strip() for t in (t_res.get("tags") or []) if t.get("tag")]
                 merged_t = merge_unique(remote_tags, self._get_cached_tags())[:60]
                 if merged_t != self._get_cached_tags():
                     self._save_json_list("cache_tags_json", merged_t)
@@ -662,7 +647,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 q_res, _ = self._api_request("GET", "/api/tasks")
                 tasks = q_res.get("tasks") or []
                 self.has_running_tasks = any(t.get("status") in ("running", "pending") for t in tasks)
-                self._refresh_fab_badges()
+                self._refresh_fab_dots()
             except Exception:
                 pass
 
@@ -671,59 +656,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_queue(worker)
 
-    # ==================== Native 42dp FAB & ActionBar Header Icon ====================
-
-    def _resolve_drawable_id(self, ctx, names: List[str]) -> int:
-        res = ctx.getResources()
-        pkg = ctx.getPackageName()
-        for name in names:
-            try:
-                rid = int(res.getIdentifier(name, "drawable", pkg))
-                if rid != 0:
-                    return rid
-            except Exception:
-                pass
-        return 0
-
-    def _find_visible_edittext_text(self, view, depth: int = 0) -> str:
-        """Recursively inspect ActionBar / ViewGroup for a visible search EditText with non-empty text."""
-        if view is None or depth > 6:
-            return ""
-        try:
-            if view.getVisibility() != View.VISIBLE:
-                return ""
-        except Exception:
-            pass
-        # Check ActionBarMenuItem.getSearchField()
-        try:
-            sf = view.getSearchField()
-            if sf is not None and sf.getVisibility() == View.VISIBLE:
-                txt = str(sf.getText().toString()).strip()
-                if txt:
-                    return txt
-        except Exception:
-            pass
-        # Check if view itself is an EditText
-        try:
-            if isinstance(view, EditText):
-                txt = str(view.getText().toString()).strip()
-                if txt:
-                    return txt
-        except Exception:
-            pass
-        # Recurse into ViewGroup children
-        try:
-            cnt = int(view.getChildCount())
-            for i in range(cnt):
-                res = self._find_visible_edittext_text(view.getChildAt(i), depth + 1)
-                if res:
-                    return res
-        except Exception:
-            pass
-        return ""
+    # ==================== Native Selection & Official Search Extraction ====================
 
     def _read_java_field(self, obj, field_name: str):
-        """Read a private/protected Java field via reflection safely."""
         try:
             cls = obj.getClass()
             while cls is not None:
@@ -737,52 +672,133 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             pass
         return None
 
+    def _find_visible_search_edittext(self, view, depth: int = 0) -> str:
+        if view is None or depth > 5:
+            return ""
+        try:
+            if view.getVisibility() != View.VISIBLE:
+                return ""
+        except Exception:
+            pass
+        try:
+            sf = view.getSearchField()
+            if sf is not None and sf.getVisibility() == View.VISIBLE:
+                txt = str(sf.getText().toString()).strip()
+                if txt:
+                    return txt
+        except Exception:
+            pass
+        try:
+            cnt = int(view.getChildCount())
+            for i in range(cnt):
+                res = self._find_visible_search_edittext(view.getChildAt(i), depth + 1)
+                if res:
+                    return res
+        except Exception:
+            pass
+        return ""
+
     def _extract_native_search_query(self, chat_activity) -> str:
-        """Read active native Telegram 🔍 search bar query from ChatActivity via public ActionBar tree + reflection fallback."""
         if chat_activity is None:
             return ""
-        # 1. Public ActionBar view-tree scan (most reliable across exteraGram/AyuGram versions)
+        # 1. Active ActionBar search field
         try:
             ab = chat_activity.getActionBar()
             if ab is not None:
-                found = self._find_visible_edittext_text(ab, 0)
+                found = self._find_visible_search_edittext(ab, 0)
                 if found:
                     return found
         except Exception:
             pass
-        # 2. Scan fragmentView top search overlay if channel search bar is outside ActionBar
+        # 2. Hooked search call for this dialog
         try:
-            fv = chat_activity.getFragmentView()
-            if fv is not None:
-                found = self._find_visible_edittext_text(fv, 0)
-                if found:
-                    return found
+            did = int(chat_activity.getDialogId())
+            if did in self.dialog_search_queries and self.dialog_search_queries[did]:
+                return self.dialog_search_queries[did]
         except Exception:
             pass
-        # 3. Reflection fallback on private ChatActivity fields
-        try:
-            si = self._read_java_field(chat_activity, "searchItem")
-            if si is not None:
-                sf = si.getSearchField()
-                if sf is not None:
-                    txt = str(sf.getText().toString()).strip()
-                    if txt:
-                        return txt
-        except Exception:
-            pass
+        # 3. Reflection fallback
         for fname in ("lastSearchQuery", "searchQuery", "currentSearchQuery"):
             try:
                 val = self._read_java_field(chat_activity, fname)
-                if val:
-                    s = str(val).strip()
-                    if s:
-                        return s
+                if val and str(val).strip():
+                    return str(val).strip()
             except Exception:
                 pass
         return ""
 
-    def _extract_chat_meta_from_activity(self, chat_activity) -> Tuple[int, str, str]:
-        cid, title = 0, ""
+    def _extract_selected_messages(self, chat_activity) -> List[Dict[str, Any]]:
+        """Read natively multi-selected messages from ChatActivity.selectedMessagesIds."""
+        if chat_activity is None:
+            return []
+        try:
+            did = int(chat_activity.getDialogId())
+            cid = self._normalize_chat_id(did)
+            ch = chat_activity.getCurrentChat()
+            title = str(getattr(ch, "title", "") or "") or f"频道 {cid}"
+            slug = str(getattr(ch, "username", "") or "") if ch is not None else ""
+        except Exception:
+            return []
+
+        selected_ids: List[int] = []
+        sel_arr = self._read_java_field(chat_activity, "selectedMessagesIds")
+        if sel_arr is None:
+            return []
+
+        # Telegram stores selectedMessagesIds as SparseArray[] (array of 2 SparseArrays) or SparseArray
+        candidates = []
+        try:
+            # Java array of SparseArray
+            length = len(sel_arr)
+            for i in range(length):
+                if sel_arr[i] is not None:
+                    candidates.append(sel_arr[i])
+        except Exception:
+            candidates.append(sel_arr)
+
+        seen = set()
+        for sa in candidates:
+            try:
+                sz = int(sa.size())
+                for i in range(sz):
+                    mid = int(sa.keyAt(i))
+                    if mid > 0 and mid not in seen:
+                        seen.add(mid)
+                        selected_ids.append(mid)
+            except Exception:
+                pass
+
+        if not selected_ids:
+            return []
+
+        selected_ids.sort()
+        return [
+            {
+                "chat_id": cid,
+                "msg_id": mid,
+                "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{cid}/{mid}",
+                "chat_title": title,
+                "text": "",
+            }
+            for mid in selected_ids
+        ]
+
+    # ==================== Native 42dp FAB & ActionBar Icon ====================
+
+    def _resolve_drawable_id(self, ctx, names: List[str]) -> int:
+        res = ctx.getResources()
+        pkg = ctx.getPackageName()
+        for name in names:
+            try:
+                rid = int(res.getIdentifier(name, "drawable", pkg))
+                if rid != 0:
+                    return rid
+            except Exception:
+                pass
+        return 0
+
+    def _extract_chat_meta_from_activity(self, chat_activity) -> Tuple[int, int, str, str, str]:
+        did, cid, title, slug = 0, 0, "", ""
         try:
             did = int(chat_activity.getDialogId())
             cid = self._normalize_chat_id(did)
@@ -792,27 +808,36 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             ch = chat_activity.getCurrentChat()
             if ch is not None:
                 title = str(getattr(ch, "title", "") or "")
+                slug = str(getattr(ch, "username", "") or "")
         except Exception:
             pass
         query = self._extract_native_search_query(chat_activity)
-        return cid, (title or (f"频道 {cid}" if cid else "全局工作台")), query
+        return did, cid, (title or (f"频道 {cid}" if cid else "全局工作台")), slug, query
+
+    def _handle_chat_entry_tap(self, chat_activity, force_queue: bool = False):
+        if force_queue:
+            did, cid, title, slug, q = self._extract_chat_meta_from_activity(chat_activity)
+            self._show_workbench_sheet(did, cid, title, slug, initial_tab=1, prefill_query=q)
+            return
+        # If user has natively multi-selected messages in ChatActivity, take over immediately!
+        selected = self._extract_selected_messages(chat_activity)
+        if selected:
+            self._show_batch_items_sheet(selected, chat_activity)
+            return
+        did, cid, title, slug, q = self._extract_chat_meta_from_activity(chat_activity)
+        self._show_workbench_sheet(did, cid, title, slug, initial_tab=0, prefill_query=q)
 
     def _attach_header_btn_to_chat(self, chat_activity):
-        """Inject a native Telegram ActionBar icon right next to the top-right overflow menu."""
         def _mount():
             try:
                 action_bar = chat_activity.getActionBar()
                 if action_bar is None:
                     return
                 ctx = action_bar.getContext()
-                if ctx is None:
-                    return
                 menu = action_bar.createMenu()
-                if menu is None:
+                if ctx is None or menu is None:
                     return
-                # Avoid duplicate injection
-                existing = menu.getItem(998102)
-                if existing is not None:
+                if menu.getItem(998102) is not None:
                     return
                 icon_id = self._resolve_drawable_id(ctx, ["msg_download", "ic_ab_other"])
                 if icon_id == 0:
@@ -825,29 +850,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 except Exception:
                     pass
 
-                def on_hdr_click(_v):
-                    try:
-                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
-                    except Exception as e:
-                        BulletinHelper.show_error(f"打开工作台失败: {e}")
-
-                def on_hdr_long(_v):
-                    try:
-                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                        self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
-                    except Exception as e:
-                        BulletinHelper.show_error(f"打开工作台失败: {e}")
-
-                item_view.setOnClickListener(OnClickListener(on_hdr_click))
-                item_view.setOnLongClickListener(SimpleLongClickListener(on_hdr_long))
+                item_view.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
+                item_view.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
             except Exception:
                 pass
 
         run_on_ui_thread(_mount)
 
     def _attach_fab_to_chat(self, chat_activity, root_view):
-        """Inject a 42dp Telegram-native floating circle button aligned cleanly above the official scroll-down arrow."""
         def _mount():
             try:
                 ctx = root_view.getContext()
@@ -855,14 +865,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     return
                 colors = get_theme_colors()
 
-                # Container (52dp) holding the 42dp native circle + top-right counter badge + top-left green dot
                 wrap = FrameLayout(ctx)
                 lp = FrameLayout.LayoutParams(dp(52), dp(52))
                 lp.gravity = Gravity.BOTTOM | Gravity.RIGHT
                 lp.rightMargin = dp(9)
-                lp.bottomMargin = dp(126)  # Cleanly stacked above Telegram's official pagedown arrow (~72dp)
+                lp.bottomMargin = dp(126)
 
-                # Native 42dp circular surface matching Theme.key_chat_goDownButton + hairline border + ripple
                 btn_frame = FrameLayout(ctx)
                 btn_frame.setClickable(True)
                 btn_frame.setFocusable(True)
@@ -880,7 +888,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 except Exception:
                     pass
 
-                # Crisp native Telegram vector icon (msg_download) tinted with goDownButtonIcon
                 icon_id = self._resolve_drawable_id(ctx, ["msg_download", "msg_archive", "msg_save"])
                 if icon_id != 0:
                     iv = ImageView(ctx)
@@ -892,86 +899,39 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     iv_lp = FrameLayout.LayoutParams(dp(22), dp(22))
                     iv_lp.gravity = Gravity.CENTER
                     btn_frame.addView(iv, iv_lp)
-                else:
-                    fallback_tv = TextView(ctx)
-                    fallback_tv.setText("↓")
-                    fallback_tv.setGravity(Gravity.CENTER)
-                    fallback_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18)
-                    fallback_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                    fallback_tv.setTextColor(colors["go_down_icon"])
-                    btn_frame.addView(fallback_tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
                 blp = FrameLayout.LayoutParams(dp(42), dp(42))
                 blp.gravity = Gravity.CENTER
                 wrap.addView(btn_frame, blp)
 
-                # Telegram-native blue counter pill for basket count
-                badge = TextView(ctx)
-                badge.setGravity(Gravity.CENTER)
-                badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
-                badge.setTypeface(Typeface.DEFAULT_BOLD)
-                badge.setTextColor(colors["counter_text"])
-                badge.setBackground(make_round_bg(colors["counter_bg"], 9))
-                badge.setPadding(dp(4), 0, dp(4), 0)
-                badge_lp = FrameLayout.LayoutParams(dp(18), dp(18))
-                badge_lp.gravity = Gravity.TOP | Gravity.RIGHT
-                wrap.addView(badge, badge_lp)
-
-                # Subtle green indicator dot when VPS tasks are actively running
                 dot = View(ctx)
                 dot.setBackground(make_round_bg(colors["dot_green"], 5, colors["go_down_bg"], 1.5))
                 dot_lp = FrameLayout.LayoutParams(dp(10), dp(10))
-                dot_lp.gravity = Gravity.TOP | Gravity.LEFT
-                dot_lp.leftMargin = dp(4)
+                dot_lp.gravity = Gravity.TOP | Gravity.RIGHT
+                dot_lp.rightMargin = dp(4)
                 dot_lp.topMargin = dp(4)
                 wrap.addView(dot, dot_lp)
 
-                def on_fab_click(_v):
-                    try:
-                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
-                    except Exception as e:
-                        BulletinHelper.show_error(f"打开工作台失败: {e}")
-
-                def on_fab_long(_v):
-                    try:
-                        cid, title, q = self._extract_chat_meta_from_activity(chat_activity)
-                        self._show_workbench_sheet(cid, title, initial_tab=(1 if self.basket else 2), prefill_query=q)
-                    except Exception as e:
-                        BulletinHelper.show_error(f"打开工作台失败: {e}")
-
-                btn_frame.setOnClickListener(OnClickListener(on_fab_click))
-                btn_frame.setOnLongClickListener(SimpleLongClickListener(on_fab_long))
+                btn_frame.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
+                btn_frame.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
 
                 root_view.addView(wrap, lp)
-                self._fab_entries.append((wrap, badge, dot))
+                self._fab_entries.append((wrap, dot))
                 if len(self._fab_entries) > 8:
                     self._fab_entries = self._fab_entries[-8:]
-                self._update_single_fab(badge, dot)
+                dot.setVisibility(View.VISIBLE if self.has_running_tasks else View.GONE)
             except Exception:
                 pass
 
         run_on_ui_thread(_mount)
 
-    def _update_single_fab(self, badge, dot):
-        try:
-            cnt = len(self.basket)
-            if cnt > 0:
-                badge.setText(str(cnt) if cnt < 99 else "99")
-                badge.setVisibility(View.VISIBLE)
-            else:
-                badge.setVisibility(View.GONE)
-            dot.setVisibility(View.VISIBLE if self.has_running_tasks else View.GONE)
-        except Exception:
-            pass
-
-    def _refresh_fab_badges(self):
+    def _refresh_fab_dots(self):
         def _upd():
             alive = []
-            for wrap, badge, dot in self._fab_entries:
+            for wrap, dot in self._fab_entries:
                 try:
-                    self._update_single_fab(badge, dot)
-                    alive.append((wrap, badge, dot))
+                    dot.setVisibility(View.VISIBLE if self.has_running_tasks else View.GONE)
+                    alive.append((wrap, dot))
                 except Exception:
                     pass
             self._fab_entries = alive
@@ -1018,7 +978,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         if fallback and fallback != primary:
             endpoints.append((fallback, "公网备用", t_fallback))
         if not endpoints:
-            raise RuntimeError("请先在插件设置中填写 VPS 地址")
+            raise RuntimeError("请先填写 VPS 地址（工作台 → 标签/设置）")
 
         headers = {"Content-Type": "application/json"}
         if token:
@@ -1062,7 +1022,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             return abs(cid)
         return cid
 
-    def _extract_chat_id(self, context: Dict[str, Any]) -> Tuple[int, str, str]:
+    def _extract_chat_id(self, context: Dict[str, Any]) -> Tuple[int, int, str, str]:
         chat = context.get("chat")
         msg = context.get("message")
         dialog_id = 0
@@ -1088,13 +1048,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 pass
 
         cid = self._normalize_chat_id(dialog_id)
-        return cid, title or (f"频道 {cid}" if cid else "全局工作台"), slug
+        if dialog_id == 0 and cid > 0:
+            dialog_id = -int(f"100{cid}")
+        return dialog_id, cid, title or (f"频道 {cid}" if cid else "全局工作台"), slug
 
     def _extract_message_item(self, context: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
         msg = context.get("message")
         if msg is None:
             return None, ""
-        chat_id, chat_title, slug = self._extract_chat_id(context)
+        _, chat_id, chat_title, slug = self._extract_chat_id(context)
         try:
             msg_id = int(msg.getId())
         except Exception:
@@ -1110,14 +1072,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             pass
 
         url = f"https://t.me/{slug}/{msg_id}" if slug else f"https://t.me/c/{chat_id}/{msg_id}"
-        item = {
+        return {
             "chat_id": chat_id,
             "msg_id": msg_id,
             "url": url,
             "chat_title": chat_title,
             "text": text,
-        }
-        return item, text
+        }, text
 
     # ==================== Menu Handlers ====================
 
@@ -1127,12 +1088,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             BulletinHelper.show_error("未能读取当前消息信息")
             return
         msg_tags = [sanitize_tag(t) for t in HASHTAG_RE.findall(text) if sanitize_tag(t)]
-        # Instant 0ms open from local cache + silent background sync
-        self._show_single_download_sheet(item, msg_tags)
+        self._show_items_picker_sheet([item], msg_tags, title_text="下载到 VPS")
         self._sync_libraries_async()
 
     def on_download_single_quick(self, context: Dict[str, Any]):
-        """Long-press menu item: 0-popup instant download using last folder & #tags."""
         item, _ = self._extract_message_item(context)
         if not item:
             BulletinHelper.show_error("未能读取当前消息信息")
@@ -1148,30 +1107,139 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             title=f"[{folder}] {item['chat_title']} #{item['msg_id']}",
         )
 
-    def on_add_to_basket(self, context: Dict[str, Any]):
-        item, _ = self._extract_message_item(context)
-        if not item:
-            BulletinHelper.show_error("未能读取当前消息信息")
-            return
-        key = (item["chat_id"], item["msg_id"])
-        for existing in self.basket:
-            if (existing["chat_id"], existing["msg_id"]) == key:
-                BulletinHelper.show_info(f"已在待下清单中（共 {len(self.basket)} 条）")
-                return
-        self.basket.append(item)
-        self._refresh_fab_badges()
-        BulletinHelper.show_success(f"已加入待下清单（共 {len(self.basket)} 条），长按右下角圆钮可一键提交")
-
     def on_open_workbench_from_chat(self, context: Dict[str, Any]):
-        cid, title, _ = self._extract_chat_id(context)
-        q = self._extract_native_search_query(context.get("fragment") or get_last_fragment())
-        self._show_workbench_sheet(cid, title, initial_tab=0, prefill_query=q)
+        frag = context.get("fragment") or get_last_fragment()
+        if frag is not None:
+            selected = self._extract_selected_messages(frag)
+            if selected:
+                self._show_batch_items_sheet(selected, frag)
+                return
+        did, cid, title, slug = self._extract_chat_id(context)
+        q = self._extract_native_search_query(frag)
+        self._show_workbench_sheet(did, cid, title, slug, initial_tab=0, prefill_query=q)
 
     def on_open_workbench_global(self, context: Dict[str, Any]):
-        initial = 1 if self.basket else 2
-        self._show_workbench_sheet(0, "全局工作台", initial_tab=initial)
+        self._show_workbench_sheet(0, 0, "全局工作台", "", initial_tab=1)
 
-    # ==================== Submission Workers ====================
+    # ==================== Official Telegram TL_messages_search Batch Engine ====================
+
+    def _tl_media_filter(self, media_type: str):
+        mt = (media_type or "all").lower()
+        if mt == "video":
+            return TLRPC.TL_inputMessagesFilterVideo()
+        if mt == "photo":
+            return TLRPC.TL_inputMessagesFilterPhotos()
+        if mt == "audio":
+            return TLRPC.TL_inputMessagesFilterMusic()
+        return TLRPC.TL_inputMessagesFilterEmpty()
+
+    def _search_official_and_push(
+        self,
+        dialog_id: int,
+        chat_id: int,
+        chat_title: str,
+        slug: str,
+        keyword: str,
+        target_count: int,
+        folder: str,
+        tags: List[str],
+        media_type: str,
+        dedup: bool,
+    ):
+        """
+        100% Native Telegram Search Index via TLRPC.TL_messages_search + send_request!
+        Paginates directly against Telegram servers, then hands exact msg_id list to VPS.
+        """
+        clean_folder = sanitize_folder_name(folder)
+        clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
+        self._record_local_usage(clean_folder, clean_tags)
+        kw = keyword.strip()
+
+        mc = get_messages_controller()
+        peer = None
+        if mc is not None and dialog_id != 0:
+            try:
+                peer = mc.getInputPeer(dialog_id)
+            except Exception:
+                peer = None
+
+        if peer is None:
+            # Fallback to VPS search only if InputPeer cannot be resolved
+            self._submit_vps_search_fallback(chat_id, kw, target_count, clean_folder, clean_tags, media_type, dedup)
+            return
+
+        BulletinHelper.show_info(f"正在通过 Telegram 官方索引检索「{kw or '全部媒体'}」...")
+        collected: List[Dict[str, Any]] = []
+        seen_ids = set()
+
+        def fetch_page(offset_id: int):
+            req = TLRPC.TL_messages_search()
+            req.peer = peer
+            req.q = kw
+            req.filter = self._tl_media_filter(media_type)
+            req.offset_id = offset_id
+            req.add_offset = 0
+            req.limit = 100 if (target_count == 0 or (target_count - len(collected)) > 100) else max(1, target_count - len(collected))
+            req.max_id = 0
+            req.min_id = 0
+            req.hash = 0
+
+            def on_resp(response, error):
+                if error is not None:
+                    err_txt = str(getattr(error, "text", error))
+                    BulletinHelper.show_error(f"TG 官方索引检索失败: {err_txt}")
+                    return
+
+                msgs = list(getattr(response, "messages", []) or [])
+                if not msgs:
+                    finish_collect()
+                    return
+
+                last_id = 0
+                for m in msgs:
+                    try:
+                        mid = int(m.id)
+                        last_id = mid
+                        if mid <= 0 or mid in seen_ids:
+                            continue
+                        # Skip pure text messages when media_type is "all" unless they actually have media
+                        if media_type != "all" or getattr(m, "media", None) is not None:
+                            seen_ids.add(mid)
+                            collected.append(
+                                {
+                                    "chat_id": chat_id,
+                                    "msg_id": mid,
+                                    "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{chat_id}/{mid}",
+                                }
+                            )
+                    except Exception:
+                        pass
+
+                need_more = (target_count == 0 or len(collected) < target_count) and len(msgs) >= 50 and last_id > 0
+                # Safety cap at 2000 items per single batch
+                if need_more and len(collected) < 2000:
+                    fetch_page(last_id)
+                else:
+                    finish_collect()
+
+            send_request(req, on_resp)
+
+        def finish_collect():
+            if not collected:
+                BulletinHelper.show_info(f"官方索引未命中匹配「{kw}」的媒体消息")
+                return
+            batch = collected[:target_count] if target_count > 0 else collected
+            lbl = kw if kw else chat_title
+            self._submit_items(
+                batch,
+                clean_folder,
+                clean_tags,
+                media_type,
+                dedup,
+                title=f"[{clean_folder}] {lbl} ({len(batch)} 条)",
+            )
+
+        fetch_page(0)
 
     def _submit_items(
         self,
@@ -1181,7 +1249,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         media_type: str,
         dedup: bool,
         title: str = "",
-        clear_basket: bool = False,
     ):
         clean_folder = sanitize_folder_name(folder)
         clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
@@ -1201,10 +1268,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         def worker():
             try:
                 res, route = self._api_request("POST", "/api/tasks", payload)
-                if clear_basket:
-                    self.basket.clear()
                 self.has_running_tasks = True
-                self._refresh_fab_badges()
+                self._refresh_fab_dots()
                 msg = res.get("message") or "已加入 VPS 队列"
                 tag_str = (" " + " ".join(f"#{t}" for t in clean_tags)) if clean_tags else ""
                 if res.get("all_skipped"):
@@ -1216,7 +1281,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_queue(worker)
 
-    def _submit_search(
+    def _submit_vps_search_fallback(
         self,
         chat_id: int,
         keyword: str,
@@ -1226,16 +1291,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         media_type: str,
         dedup: bool,
     ):
-        clean_folder = sanitize_folder_name(folder)
-        clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
-        self._record_local_usage(clean_folder, clean_tags)
-
         payload = {
             "chat_id": chat_id,
-            "keyword": keyword.strip(),
+            "keyword": keyword,
             "count": count,
-            "folder": clean_folder,
-            "tags": clean_tags,
+            "folder": folder,
+            "tags": tags,
             "media_type": media_type,
             "dedup": dedup,
             "group": bool(self.get_setting("default_group", True)),
@@ -1246,8 +1307,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             try:
                 res, route = self._api_request("POST", "/api/tasks/search", payload)
                 self.has_running_tasks = True
-                self._refresh_fab_badges()
-                BulletinHelper.show_success(f"{res.get('message', '已提交批量任务')} ({route})")
+                self._refresh_fab_dots()
+                BulletinHelper.show_success(f"{res.get('message', '已提交任务')} ({route})")
             except Exception as e:
                 BulletinHelper.show_error(f"提交失败: {e}")
 
@@ -1330,9 +1391,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         init_folder: str,
         init_tags: List[str],
         suggested_msg_tags: List[str],
-        sample_filename: str = "IMG_2501.mp4",
     ):
-        """Reusable Folder (Topic) + Multi-Select #Tag Library + Live Caption Preview block."""
         container = LinearLayout(ctx)
         container.setOrientation(LinearLayout.VERTICAL)
 
@@ -1341,7 +1400,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             "selected_tags": list(init_tags),
         }
 
-        # --- 1. Folder (Topic) Section ---
         container.addView(self._make_section_label(ctx, colors, "文件夹（自动对应 Topic 话题 · 长按可删）", top_dp=6, bottom_dp=5))
 
         folder_scroll = HorizontalScrollView(ctx)
@@ -1356,7 +1414,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         flp.topMargin = dp(7)
         container.addView(folder_input, flp)
 
-        # --- 2. #Tags Section ---
         tag_header = LinearLayout(ctx)
         tag_header.setOrientation(LinearLayout.HORIZONTAL)
         tag_header.setGravity(Gravity.CENTER_VERTICAL)
@@ -1410,7 +1467,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         tag_input_row.addView(add_tag_btn, ablp)
         container.addView(tag_input_row, tilp)
 
-        # --- 3. Live Caption Preview Card ---
         preview_card = LinearLayout(ctx)
         preview_card.setOrientation(LinearLayout.VERTICAL)
         preview_card.setBackground(make_round_bg(colors["card"], 11))
@@ -1445,12 +1501,11 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             eff_tags = get_effective_tags()
             f = sanitize_folder_name(str(folder_input.getText().toString()))
             state["folder"] = f
-            stem = sample_filename.rsplit(".", 1)[0]
             if eff_tags:
                 prefix = " ".join(f"#{t}" for t in eff_tags)
-                prev_caption.setText(f"{prefix} {stem} 42.5 MB")
+                prev_caption.setText(f"{prefix} IMG_2501 42.5 MB")
             else:
-                prev_caption.setText(f"{stem} 42.5 MB")
+                prev_caption.setText("IMG_2501 42.5 MB")
             prev_topic.setText(f"↳ 隔离下载防抢跑 → 移入 /tg/{f}/ → tg-up 自动归入话题「{f}」")
 
         def render_folders():
@@ -1588,243 +1643,261 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         return container, get_result, refresh_all
 
-    # ==================== Single-Tap Video Download Sheet ====================
+    # ==================== Single & Native Multi-Select Picker Sheet ====================
 
-    def _show_single_download_sheet(self, item: Dict[str, Any], msg_tags: List[str]):
+    def _show_batch_items_sheet(self, items: List[Dict[str, Any]], chat_activity=None):
+        self._show_items_picker_sheet(
+            items,
+            [],
+            title_text=f"已原生选中 {len(items)} 条消息",
+            subtitle_text="直接复用 Telegram 官方多选，选好目录和 #标签 即可一键推送到 VPS",
+            on_submitted=lambda: self._clear_native_selection(chat_activity),
+        )
+        self._sync_libraries_async()
+
+    def _clear_native_selection(self, chat_activity):
+        if chat_activity is None:
+            return
+        try:
+            def _clear():
+                try:
+                    chat_activity.clearSelectionMode()
+                except Exception:
+                    pass
+            run_on_ui_thread(_clear)
+        except Exception:
+            pass
+
+    def _show_items_picker_sheet(
+        self,
+        items: List[Dict[str, Any]],
+        msg_tags: List[str],
+        title_text: str = "下载到 VPS",
+        subtitle_text: str = "",
+        on_submitted=None,
+    ):
         def _build():
             try:
                 activity = self._get_activity()
                 if activity is None:
                     BulletinHelper.show_error("未找到当前页面 Activity")
                     return
-                self._build_single_sheet_inner(activity, item, msg_tags)
+                colors = get_theme_colors()
+                sheet = BottomSheet(activity, True)
+
+                root = LinearLayout(activity)
+                root.setOrientation(LinearLayout.VERTICAL)
+                root.setBackground(make_sheet_bg(colors["bg"]))
+                root.setPadding(dp(18), dp(12), dp(18), dp(22))
+
+                handle = View(activity)
+                handle.setBackground(make_round_bg(colors["subtext"], 2))
+                handle.setAlpha(0.35)
+                hlp = LinearLayout.LayoutParams(dp(40), dp(4))
+                hlp.gravity = Gravity.CENTER_HORIZONTAL
+                hlp.bottomMargin = dp(12)
+                root.addView(handle, hlp)
+
+                hdr = LinearLayout(activity)
+                hdr.setOrientation(LinearLayout.HORIZONTAL)
+                hdr.setGravity(Gravity.CENTER_VERTICAL)
+                t_tv = TextView(activity)
+                t_tv.setText(title_text)
+                t_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
+                t_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                t_tv.setTextColor(colors["text"])
+                t_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                hdr.addView(t_tv)
+
+                badge = TextView(activity)
+                badge.setText("⚡ 本地缓存秒开")
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                badge.setTypeface(Typeface.DEFAULT_BOLD)
+                badge.setTextColor(colors["green_text"])
+                badge.setBackground(make_round_bg(colors["green_bg"], 10))
+                badge.setPadding(dp(9), dp(4), dp(9), dp(4))
+                hdr.addView(badge)
+                root.addView(hdr)
+
+                sub_tv = TextView(activity)
+                sub_tv.setText(subtitle_text or f"{items[0]['chat_title']} · 消息 #{items[0]['msg_id']}")
+                sub_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+                sub_tv.setTextColor(colors["subtext"])
+                slp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                slp.topMargin = dp(3)
+                slp.bottomMargin = dp(6)
+                root.addView(sub_tv, slp)
+
+                picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
+                    activity, colors, self._get_last_folder(), self._get_last_tags(), msg_tags
+                )
+                root.addView(picker_view)
+
+                state = {"media_type": self._get_media_type_key()}
+                root.addView(self._make_section_label(activity, colors, "媒体类型", top_dp=10, bottom_dp=5))
+                root.addView(
+                    self._build_pill_row(
+                        activity, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v)
+                    )
+                )
+
+                dedup_cb = CheckBox(activity)
+                dedup_cb.setText(" 启用 SQLite 数据库查重（跳过已下载）")
+                dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
+                dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                dedup_cb.setTextColor(colors["text"])
+                dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                dlp.topMargin = dp(8)
+                dlp.bottomMargin = dp(12)
+                root.addView(dedup_cb, dlp)
+
+                cta = TextView(activity)
+                cta.setText(f"确认下载 {len(items)} 条到 VPS" if len(items) > 1 else "确认下载到 VPS")
+                cta.setGravity(Gravity.CENTER)
+                cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5)
+                cta.setTypeface(Typeface.DEFAULT_BOLD)
+                cta.setTextColor(colors["accent_text"])
+                cta.setBackground(make_round_bg(colors["accent"], 14))
+                cta.setPadding(dp(16), dp(13), dp(16), dp(13))
+
+                def on_go(_v):
+                    folder, tags = get_picker()
+                    sheet.dismiss()
+                    title = (
+                        f"[{folder}] {items[0]['chat_title']} #{items[0]['msg_id']}"
+                        if len(items) == 1
+                        else f"[{folder}] 官方多选 ({len(items)} 条)"
+                    )
+                    self._submit_items(items, folder, tags, state["media_type"], bool(dedup_cb.isChecked()), title=title)
+                    if on_submitted is not None:
+                        on_submitted()
+
+                cta.setOnClickListener(OnClickListener(on_go))
+                root.addView(cta)
+
+                scroll = ScrollView(activity)
+                scroll.addView(root)
+                sheet.setCustomView(scroll)
+                sheet.show()
+
+                self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
             except Exception as e:
                 BulletinHelper.show_error(f"弹窗渲染异常: {e}")
 
         run_on_ui_thread(_build)
 
-    def _build_single_sheet_inner(self, activity, item: Dict[str, Any], msg_tags: List[str]):
-        if True:
-            colors = get_theme_colors()
-            sheet = BottomSheet(activity, True)
+    # ==================== 3-Tab Workbench BottomSheet ====================
 
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
-            root.setPadding(dp(18), dp(12), dp(18), dp(22))
-
-            handle = View(activity)
-            handle.setBackground(make_round_bg(colors["subtext"], 2))
-            handle.setAlpha(0.35)
-            hlp = LinearLayout.LayoutParams(dp(40), dp(4))
-            hlp.gravity = Gravity.CENTER_HORIZONTAL
-            hlp.bottomMargin = dp(12)
-            root.addView(handle, hlp)
-
-            # Header row with Instant Cache badge
-            hdr = LinearLayout(activity)
-            hdr.setOrientation(LinearLayout.HORIZONTAL)
-            hdr.setGravity(Gravity.CENTER_VERTICAL)
-            title_tv = TextView(activity)
-            title_tv.setText("下载到 VPS")
-            title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
-            title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-            title_tv.setTextColor(colors["text"])
-            title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-            hdr.addView(title_tv)
-
-            badge = TextView(activity)
-            badge.setText("⚡ 本地缓存秒开")
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-            badge.setTypeface(Typeface.DEFAULT_BOLD)
-            badge.setTextColor(colors["green_text"])
-            badge.setBackground(make_round_bg(colors["green_bg"], 10))
-            badge.setPadding(dp(9), dp(4), dp(9), dp(4))
-            hdr.addView(badge)
-            root.addView(hdr)
-
-            sub_tv = TextView(activity)
-            sub_tv.setText(f"{item['chat_title']} · 消息 #{item['msg_id']}")
-            sub_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-            sub_tv.setTextColor(colors["subtext"])
-            slp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            slp.topMargin = dp(3)
-            slp.bottomMargin = dp(6)
-            root.addView(sub_tv, slp)
-
-            picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
-                activity, colors, self._get_last_folder(), self._get_last_tags(), msg_tags
-            )
-            root.addView(picker_view)
-
-            state = {"media_type": self._get_media_type_key()}
-            root.addView(self._make_section_label(activity, colors, "媒体类型", top_dp=10, bottom_dp=5))
-            root.addView(
-                self._build_pill_row(
-                    activity, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v)
-                )
-            )
-
-            dedup_cb = CheckBox(activity)
-            dedup_cb.setText(" 启用 SQLite 数据库查重")
-            dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
-            dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-            dedup_cb.setTextColor(colors["text"])
-            dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            dlp.topMargin = dp(8)
-            dlp.bottomMargin = dp(12)
-            root.addView(dedup_cb, dlp)
-
-            cta = TextView(activity)
-            cta.setText("确认下载到 VPS")
-            cta.setGravity(Gravity.CENTER)
-            cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5)
-            cta.setTypeface(Typeface.DEFAULT_BOLD)
-            cta.setTextColor(colors["accent_text"])
-            cta.setBackground(make_round_bg(colors["accent"], 14))
-            cta.setPadding(dp(16), dp(13), dp(16), dp(13))
-
-            def on_go(_v):
-                folder, tags = get_picker()
-                sheet.dismiss()
-                self._submit_items(
-                    [item],
-                    folder,
-                    tags,
-                    state["media_type"],
-                    bool(dedup_cb.isChecked()),
-                    title=f"[{folder}] {item['chat_title']} #{item['msg_id']}",
-                )
-
-            cta.setOnClickListener(OnClickListener(on_go))
-            root.addView(cta)
-
-            scroll = ScrollView(activity)
-            scroll.addView(root)
-            sheet.setCustomView(scroll)
-            sheet.show()
-
-            # Background sync: if VPS has newer folders/tags, refresh silently
-            self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
-
-    # ==================== 4-in-1 Workbench BottomSheet ====================
-
-    def _show_workbench_sheet(self, chat_id: int, chat_title: str, initial_tab: int = 0, prefill_query: str = ""):
+    def _show_workbench_sheet(
+        self,
+        dialog_id: int,
+        chat_id: int,
+        chat_title: str,
+        slug: str,
+        initial_tab: int = 0,
+        prefill_query: str = "",
+    ):
         def _build():
             try:
                 activity = self._get_activity()
                 if activity is None:
                     BulletinHelper.show_error("未找到当前页面 Activity")
                     return
-                self._build_workbench_sheet_inner(activity, chat_id, chat_title, initial_tab, prefill_query)
+                colors = get_theme_colors()
+                sheet = BottomSheet(activity, True)
+
+                root = LinearLayout(activity)
+                root.setOrientation(LinearLayout.VERTICAL)
+                root.setBackground(make_sheet_bg(colors["bg"]))
+                root.setPadding(dp(16), dp(10), dp(16), dp(20))
+
+                handle = View(activity)
+                handle.setBackground(make_round_bg(colors["subtext"], 2))
+                handle.setAlpha(0.35)
+                hlp = LinearLayout.LayoutParams(dp(40), dp(4))
+                hlp.gravity = Gravity.CENTER_HORIZONTAL
+                hlp.bottomMargin = dp(10)
+                root.addView(handle, hlp)
+
+                hdr = LinearLayout(activity)
+                hdr.setOrientation(LinearLayout.HORIZONTAL)
+                hdr.setGravity(Gravity.CENTER_VERTICAL)
+                title_tv = TextView(activity)
+                title_tv.setText("VPS 下载工作台")
+                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
+                title_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                title_tv.setTextColor(colors["text"])
+                title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                hdr.addView(title_tv)
+
+                route_badge = TextView(activity)
+                route_badge.setText(f"⚡ {self.last_route_label}")
+                route_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                route_badge.setTypeface(Typeface.DEFAULT_BOLD)
+                route_badge.setTextColor(colors["green_text"])
+                route_badge.setBackground(make_round_bg(colors["green_bg"], 10))
+                route_badge.setPadding(dp(9), dp(4), dp(9), dp(4))
+                hdr.addView(route_badge)
+                root.addView(hdr)
+
+                # 3 Clean Tabs
+                tab_bar = LinearLayout(activity)
+                tab_bar.setOrientation(LinearLayout.HORIZONTAL)
+                tab_bar.setBackground(make_round_bg(colors["card"], 12))
+                tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
+                tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                tblp.topMargin = dp(10)
+                tblp.bottomMargin = dp(10)
+
+                tab_labels = ["官方索引批下", "实时队列", "标签/设置"]
+                tab_views = []
+                content_host = FrameLayout(activity)
+
+                def render_tab(idx: int):
+                    for i, tv in enumerate(tab_views):
+                        is_sel = i == idx
+                        tv.setBackground(make_round_bg(colors["accent"] if is_sel else Color.TRANSPARENT, 9))
+                        tv.setTextColor(colors["accent_text"] if is_sel else colors["subtext"])
+                    content_host.removeAllViews()
+                    if idx == 0:
+                        content_host.addView(self._build_tab_official_batch(activity, colors, sheet, dialog_id, chat_id, chat_title, slug, prefill_query))
+                    elif idx == 1:
+                        content_host.addView(self._build_tab_queue(activity, colors, route_badge))
+                    else:
+                        content_host.addView(self._build_tab_settings(activity, colors, route_badge))
+
+                for i, lbl in enumerate(tab_labels):
+                    tv = TextView(activity)
+                    tv.setText(lbl)
+                    tv.setGravity(Gravity.CENTER)
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                    tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    tv.setPadding(dp(4), dp(8), dp(4), dp(8))
+                    tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    tv.setOnClickListener(OnClickListener(lambda _v, t_idx=i: render_tab(t_idx)))
+                    tab_views.append(tv)
+                    tab_bar.addView(tv)
+
+                root.addView(tab_bar, tblp)
+                root.addView(content_host)
+                render_tab(initial_tab)
+
+                scroll = ScrollView(activity)
+                scroll.addView(root)
+                sheet.setCustomView(scroll)
+                sheet.show()
             except Exception as e:
                 BulletinHelper.show_error(f"工作台渲染异常: {e}")
 
         run_on_ui_thread(_build)
 
-    def _build_workbench_sheet_inner(self, activity, chat_id: int, chat_title: str, initial_tab: int = 0, prefill_query: str = ""):
-        if True:
-            colors = get_theme_colors()
-            sheet = BottomSheet(activity, True)
-
-            root = LinearLayout(activity)
-            root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
-            root.setPadding(dp(16), dp(10), dp(16), dp(20))
-
-            handle = View(activity)
-            handle.setBackground(make_round_bg(colors["subtext"], 2))
-            handle.setAlpha(0.35)
-            hlp = LinearLayout.LayoutParams(dp(40), dp(4))
-            hlp.gravity = Gravity.CENTER_HORIZONTAL
-            hlp.bottomMargin = dp(10)
-            root.addView(handle, hlp)
-
-            # Header
-            hdr = LinearLayout(activity)
-            hdr.setOrientation(LinearLayout.HORIZONTAL)
-            hdr.setGravity(Gravity.CENTER_VERTICAL)
-            title_tv = TextView(activity)
-            title_tv.setText("VPS 下载工作台")
-            title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
-            title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-            title_tv.setTextColor(colors["text"])
-            title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-            hdr.addView(title_tv)
-
-            route_badge = TextView(activity)
-            route_badge.setText(f"⚡ {self.last_route_label}")
-            route_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-            route_badge.setTypeface(Typeface.DEFAULT_BOLD)
-            route_badge.setTextColor(colors["green_text"])
-            route_badge.setBackground(make_round_bg(colors["green_bg"], 10))
-            route_badge.setPadding(dp(9), dp(4), dp(9), dp(4))
-            hdr.addView(route_badge)
-            root.addView(hdr)
-
-            # 4 Segmented Tabs
-            tab_bar = LinearLayout(activity)
-            tab_bar.setOrientation(LinearLayout.HORIZONTAL)
-            tab_bar.setBackground(make_round_bg(colors["card"], 12))
-            tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
-            tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            tblp.topMargin = dp(10)
-            tblp.bottomMargin = dp(10)
-
-            tab_labels = ["批量/索引", f"清单 ({len(self.basket)})", "实时队列", "标签/设置"]
-            tab_views = []
-            content_host = FrameLayout(activity)
-            active_tab = [initial_tab]
-
-            def render_tab(idx: int):
-                active_tab[0] = idx
-                for i, tv in enumerate(tab_views):
-                    is_sel = i == idx
-                    tv.setBackground(make_round_bg(colors["accent"] if is_sel else Color.TRANSPARENT, 9))
-                    tv.setTextColor(colors["accent_text"] if is_sel else colors["subtext"])
-                content_host.removeAllViews()
-                if idx == 0:
-                    content_host.addView(self._build_tab_batch(activity, colors, sheet, chat_id, chat_title, prefill_query))
-                elif idx == 1:
-                    content_host.addView(self._build_tab_basket(activity, colors, sheet))
-                elif idx == 2:
-                    content_host.addView(self._build_tab_queue(activity, colors, route_badge))
-                else:
-                    content_host.addView(self._build_tab_settings(activity, colors, route_badge))
-
-            for i, lbl in enumerate(tab_labels):
-                tv = TextView(activity)
-                tv.setText(lbl)
-                tv.setGravity(Gravity.CENTER)
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                tv.setTypeface(Typeface.DEFAULT_BOLD)
-                tv.setPadding(dp(4), dp(8), dp(4), dp(8))
-                tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-
-                def make_tab_click(t_idx):
-                    return OnClickListener(lambda _v: render_tab(t_idx))
-
-                tv.setOnClickListener(make_tab_click(i))
-                tab_views.append(tv)
-                tab_bar.addView(tv)
-
-            root.addView(tab_bar, tblp)
-            root.addView(content_host)
-
-            render_tab(initial_tab)
-
-            scroll = ScrollView(activity)
-            scroll.addView(root)
-            sheet.setCustomView(scroll)
-            sheet.show()
-
-    def _build_tab_batch(self, ctx, colors, sheet, chat_id: int, chat_title: str, prefill_query: str = ""):
+    def _build_tab_official_batch(self, ctx, colors, sheet, dialog_id: int, chat_id: int, chat_title: str, slug: str, prefill_query: str):
         box = LinearLayout(ctx)
         box.setOrientation(LinearLayout.VERTICAL)
 
         if chat_id == 0:
             tip = TextView(ctx)
-            tip.setText("请先进入任意频道或群组，再打开「批量/索引」预览搜索结果或全量下载。")
+            tip.setText("请先进入任意频道或群组，再打开「官方索引批下」；或在频道里长按多选消息后点右下角圆钮直接打包推送。")
             tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
             tip.setTextColor(colors["subtext"])
             tip.setPadding(dp(6), dp(20), dp(6), dp(20))
@@ -1832,14 +1905,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             return box
 
         sub = TextView(ctx)
-        sub.setText(f"当前频道：{chat_title} (ID: {chat_id})")
+        sub.setText(f"当前频道：{chat_title} · 直调 Telegram 官方倒排索引")
         sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
         sub.setTextColor(colors["subtext"])
         box.addView(sub)
 
         if prefill_query:
             link_banner = TextView(ctx)
-            link_banner.setText(f"🔗 已自动联动原生搜索词：「{prefill_query}」")
+            link_banner.setText(f"🔗 已同步官方搜索词：「{prefill_query}」")
             link_banner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             link_banner.setTypeface(Typeface.DEFAULT_BOLD)
             link_banner.setTextColor(colors["green_text"])
@@ -1849,448 +1922,39 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             lblp.topMargin = dp(6)
             box.addView(link_banner, lblp)
 
-        # Search bar row: [input] [🔍 检索] [🔄]
-        box.addView(self._make_section_label(ctx, colors, "关键词 / #标签检索（留空 = 浏览全部）", top_dp=8, bottom_dp=4))
-        search_row = LinearLayout(ctx)
-        search_row.setOrientation(LinearLayout.HORIZONTAL)
-        search_row.setGravity(Gravity.CENTER_VERTICAL)
+        hint_card = TextView(ctx)
+        hint_card.setText("💡 提示：想逐条看缩略图挑着下？先在频道长按视频进入官方多选，选完直接点右下角圆钮即可。")
+        hint_card.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+        hint_card.setTextColor(colors["subtext"])
+        hint_card.setBackground(make_round_bg(colors["card"], 9))
+        hint_card.setPadding(dp(10), dp(7), dp(10), dp(7))
+        hclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        hclp.topMargin = dp(6)
+        box.addView(hint_card, hclp)
 
-        kw_input = self._make_edit_text(ctx, colors, "输入 #标签/关键词，或留空点检索", prefill_query)
-        kw_input.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-        search_row.addView(kw_input)
+        box.addView(self._make_section_label(ctx, colors, "官方索引关键词 / #标签（留空 = 全频道）", top_dp=10, bottom_dp=4))
+        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 / 关键词，或留空下载全频道", prefill_query)
+        box.addView(kw_input)
 
-        search_btn = TextView(ctx)
-        search_btn.setText("检索")
-        search_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-        search_btn.setTypeface(Typeface.DEFAULT_BOLD)
-        search_btn.setTextColor(colors["accent_text"])
-        search_btn.setBackground(make_round_bg(colors["accent"], 10))
-        search_btn.setPadding(dp(12), dp(9), dp(12), dp(9))
-        sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        sblp.leftMargin = dp(6)
-        search_row.addView(search_btn, sblp)
-
-        refresh_btn = TextView(ctx)
-        refresh_btn.setText("🔄")
-        refresh_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-        refresh_btn.setTextColor(colors["text"])
-        refresh_btn.setBackground(make_round_bg(colors["card"], 10))
-        refresh_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
-        rblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        rblp.leftMargin = dp(5)
-        search_row.addView(refresh_btn, rblp)
-        box.addView(search_row)
-
-        state = {
-            "media_type": self._get_media_type_key(),
-            "scan_limit": 1500,
-            "items": [],
-            "selected_ids": set(),
-            "preview_loaded": False,
-            "visible_cap": 30,
-        }
-
-        # Media type & scan range
-        box.addView(self._make_section_label(ctx, colors, "媒体类型 & 扫描范围", top_dp=9, bottom_dp=4))
+        state = {"media_type": self._get_media_type_key(), "count": 20}
+        box.addView(self._make_section_label(ctx, colors, "媒体类型 & 数量上限", top_dp=10, bottom_dp=5))
         box.addView(
             self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
         )
-        scan_row = self._build_pill_row(
-            ctx,
-            colors,
-            [(1500, "最近 1500 条（极速）"), (0, "全频道扫描")],
-            state["scan_limit"],
-            lambda v: state.__setitem__("scan_limit", v),
-        )
-        sclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        sclp.topMargin = dp(6)
-        box.addView(scan_row, sclp)
+        c_row = self._build_pill_row(ctx, colors, COUNT_OPTIONS, state["count"], lambda v: state.__setitem__("count", v))
+        clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        clp.topMargin = dp(7)
+        box.addView(c_row, clp)
 
-        # Channel top #hashtags bar (populated after preview)
-        ch_tags_scroll = HorizontalScrollView(ctx)
-        ch_tags_scroll.setHorizontalScrollBarEnabled(False)
-        ch_tags_row = LinearLayout(ctx)
-        ch_tags_row.setOrientation(LinearLayout.HORIZONTAL)
-        ch_tags_scroll.addView(ch_tags_row)
-        ctlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        ctlp.topMargin = dp(8)
-        ch_tags_scroll.setVisibility(View.GONE)
-        box.addView(ch_tags_scroll, ctlp)
-
-        # Preview status + quick select toolbar
-        preview_status = TextView(ctx)
-        preview_status.setText("点击「检索」可先预览匹配列表与去重状态，再勾选下载")
-        preview_status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-        preview_status.setTextColor(colors["subtext"])
-        pslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        pslp.topMargin = dp(8)
-        box.addView(preview_status, pslp)
-
-        quick_sel_scroll = HorizontalScrollView(ctx)
-        quick_sel_scroll.setHorizontalScrollBarEnabled(False)
-        quick_sel_row = LinearLayout(ctx)
-        quick_sel_row.setOrientation(LinearLayout.HORIZONTAL)
-        quick_sel_scroll.addView(quick_sel_row)
-        qslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        qslp.topMargin = dp(6)
-        quick_sel_scroll.setVisibility(View.GONE)
-        box.addView(quick_sel_scroll, qslp)
-
-        # Checkable result list container
-        results_box = LinearLayout(ctx)
-        results_box.setOrientation(LinearLayout.VERTICAL)
-        rxlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        rxlp.topMargin = dp(6)
-        box.addView(results_box, rxlp)
-
-        # Folder + #Tag picker
         picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
             ctx, colors, self._get_last_folder(), self._get_last_tags(), []
         )
         plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        plp.topMargin = dp(8)
+        plp.topMargin = dp(6)
         box.addView(picker_view, plp)
 
         dedup_cb = CheckBox(ctx)
-        dedup_cb.setText(" 启用 SQLite 数据库查重（跳过已下载）")
-        dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
-        dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-        dedup_cb.setTextColor(colors["text"])
-        dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        dlp.topMargin = dp(8)
-        dlp.bottomMargin = dp(10)
-        box.addView(dedup_cb, dlp)
-
-        cta = TextView(ctx)
-        cta.setText("直接按条件检索并下载")
-        cta.setGravity(Gravity.CENTER)
-        cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
-        cta.setTypeface(Typeface.DEFAULT_BOLD)
-        cta.setTextColor(colors["accent_text"])
-        cta.setBackground(make_round_bg(colors["accent"], 14))
-        cta.setPadding(dp(14), dp(12), dp(14), dp(12))
-
-        def update_cta_label():
-            if state["preview_loaded"]:
-                cnt = len(state["selected_ids"])
-                cta.setText(f"下载已选 {cnt} 条到 VPS" if cnt > 0 else "请至少勾选 1 条视频")
-            else:
-                cta.setText("直接按条件检索并下载")
-
-        def render_results():
-            results_box.removeAllViews()
-            items = state["items"]
-            if not items:
-                update_cta_label()
-                return
-
-            shown = items[: state["visible_cap"]]
-            for it in shown:
-                mid = int(it.get("msg_id") or 0)
-                downloaded = bool(it.get("downloaded"))
-                checked = mid in state["selected_ids"]
-
-                row = LinearLayout(ctx)
-                row.setOrientation(LinearLayout.HORIZONTAL)
-                row.setGravity(Gravity.CENTER_VERTICAL)
-                row.setBackground(make_round_bg(colors["card"], 10))
-                row.setPadding(dp(8), dp(7), dp(10), dp(7))
-                if downloaded:
-                    row.setAlpha(0.62)
-                rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                rlp.bottomMargin = dp(5)
-
-                cb = CheckBox(ctx)
-                cb.setChecked(checked)
-                row.addView(cb)
-
-                info = LinearLayout(ctx)
-                info.setOrientation(LinearLayout.VERTICAL)
-                info.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-
-                raw_title = (it.get("text") or "").replace("\n", " ").strip()
-                fname = str(it.get("file_name") or "").strip()
-                headline = raw_title[:34] if raw_title else (fname[:34] if fname else f"媒体消息 #{mid}")
-                t1 = TextView(ctx)
-                t1.setText(headline)
-                t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                t1.setTypeface(Typeface.DEFAULT_BOLD)
-                t1.setTextColor(colors["text"])
-                t1.setSingleLine(True)
-                info.addView(t1)
-
-                meta_parts = [f"#{mid}"]
-                if it.get("size"):
-                    meta_parts.append(format_size_bytes(int(it["size"])))
-                if it.get("date"):
-                    meta_parts.append(format_short_date(int(it["date"])))
-                if downloaded:
-                    meta_parts.append("✓ 已下载")
-                t2 = TextView(ctx)
-                t2.setText(" · ".join(meta_parts))
-                t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                t2.setTextColor(colors["green_text"] if downloaded else colors["subtext"])
-                info.addView(t2)
-                row.addView(info)
-
-                def make_toggle(msg_id, checkbox):
-                    def _tog(_v):
-                        if msg_id in state["selected_ids"]:
-                            state["selected_ids"].discard(msg_id)
-                            checkbox.setChecked(False)
-                        else:
-                            state["selected_ids"].add(msg_id)
-                            checkbox.setChecked(True)
-                        update_cta_label()
-                    return OnClickListener(_tog)
-
-                tog_listener = make_toggle(mid, cb)
-                cb.setOnClickListener(tog_listener)
-                row.setOnClickListener(tog_listener)
-                results_box.addView(row, rlp)
-
-            if len(items) > state["visible_cap"]:
-                more_btn = TextView(ctx)
-                more_btn.setText(f"展开更多（已显示 {len(shown)} / 共 {len(items)} 条）")
-                more_btn.setGravity(Gravity.CENTER)
-                more_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                more_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                more_btn.setTextColor(colors["accent"])
-                more_btn.setPadding(dp(8), dp(8), dp(8), dp(8))
-
-                def on_more(_v):
-                    state["visible_cap"] += 40
-                    render_results()
-
-                more_btn.setOnClickListener(OnClickListener(on_more))
-                results_box.addView(more_btn)
-
-            update_cta_label()
-
-        def build_quick_select_bar():
-            quick_sel_row.removeAllViews()
-            actions = [
-                ("仅选新项", lambda: {int(x["msg_id"]) for x in state["items"] if not x.get("downloaded")}),
-                ("全选", lambda: {int(x["msg_id"]) for x in state["items"]}),
-                ("反选", lambda: {int(x["msg_id"]) for x in state["items"] if int(x["msg_id"]) not in state["selected_ids"]}),
-                ("前 10", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:10]}),
-                ("前 20", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:20]}),
-                ("前 50", lambda: {int(x["msg_id"]) for x in [i for i in state["items"] if not i.get("downloaded")][:50]}),
-            ]
-            for lbl, fn in actions:
-                pill = TextView(ctx)
-                pill.setText(lbl)
-                pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                pill.setTypeface(Typeface.DEFAULT_BOLD)
-                pill.setTextColor(colors["text"])
-                pill.setBackground(make_round_bg(colors["card"], 12))
-                pill.setPadding(dp(10), dp(5), dp(10), dp(5))
-                lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                lp.setMargins(0, 0, dp(6), 0)
-                pill.setLayoutParams(lp)
-
-                def make_act(calc):
-                    def _c(_v):
-                        state["selected_ids"] = calc()
-                        render_results()
-                    return OnClickListener(_c)
-
-                pill.setOnClickListener(make_act(fn))
-                quick_sel_row.addView(pill)
-
-        def run_preview(force_refresh: bool = False):
-            kw = str(kw_input.getText().toString()).strip()
-            preview_status.setText("⏳ 正在向 VPS 检索频道索引...")
-            results_box.removeAllViews()
-
-            def worker():
-                try:
-                    res, _route = self._api_request(
-                        "POST",
-                        "/api/channels/search",
-                        {
-                            "chat_id": chat_id,
-                            "keyword": kw,
-                            "media_type": state["media_type"],
-                            "scan_limit": state["scan_limit"],
-                            "refresh": force_refresh,
-                        },
-                        read_timeout=35.0,
-                    )
-                    items = res.get("items") or []
-                    ch_tags = res.get("channel_tags") or []
-                    matched_cnt = int(res.get("matched_count") or len(items))
-                    new_cnt = int(res.get("new_count") or 0)
-                    is_cached = bool(res.get("cached"))
-
-                    def ui_update():
-                        state["items"] = items
-                        state["preview_loaded"] = True
-                        state["visible_cap"] = 30
-                        state["selected_ids"] = {int(x["msg_id"]) for x in items if not x.get("downloaded")}
-
-                        cache_tag = " · ⚡ 命中缓存" if is_cached else ""
-                        preview_status.setText(
-                            f"匹配 {matched_cnt} 条 · 新项 {new_cnt} 条 · 默认已勾选 {len(state['selected_ids'])} 条{cache_tag}"
-                        )
-
-                        # Render channel top #tags pills
-                        ch_tags_row.removeAllViews()
-                        if ch_tags:
-                            ch_tags_scroll.setVisibility(View.VISIBLE)
-                            for ct in ch_tags:
-                                tname = str(ct.get("tag") or "")
-                                tcnt = int(ct.get("count") or 0)
-                                if not tname:
-                                    continue
-                                pill = TextView(ctx)
-                                pill.setText(f"#{tname} ({tcnt})")
-                                pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                                pill.setTypeface(Typeface.DEFAULT_BOLD)
-                                pill.setTextColor(colors["gold_text"])
-                                pill.setBackground(make_round_bg(colors["gold_bg"], 12, colors["gold_border"], 1))
-                                pill.setPadding(dp(10), dp(5), dp(10), dp(5))
-                                lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                                lp.setMargins(0, 0, dp(6), 0)
-                                pill.setLayoutParams(lp)
-
-                                def make_tag_tap(tn):
-                                    def _tap(_v):
-                                        kw_input.setText(f"#{tn}")
-                                        run_preview(False)
-                                    return OnClickListener(_tap)
-
-                                pill.setOnClickListener(make_tag_tap(tname))
-                                ch_tags_row.addView(pill)
-                        else:
-                            ch_tags_scroll.setVisibility(View.GONE)
-
-                        if items:
-                            quick_sel_scroll.setVisibility(View.VISIBLE)
-                            build_quick_select_bar()
-                        else:
-                            quick_sel_scroll.setVisibility(View.GONE)
-                        render_results()
-
-                    run_on_ui_thread(ui_update)
-                except Exception as e:
-                    err_msg = str(e)
-                    run_on_ui_thread(lambda msg=err_msg: preview_status.setText(f"检索失败: {msg}"))
-
-            run_on_queue(worker)
-
-        search_btn.setOnClickListener(OnClickListener(lambda _v: run_preview(False)))
-        refresh_btn.setOnClickListener(OnClickListener(lambda _v: run_preview(True)))
-
-        def on_submit(_v):
-            kw = str(kw_input.getText().toString()).strip()
-            folder, tags = get_picker()
-            if state["preview_loaded"]:
-                picked = [it for it in state["items"] if int(it.get("msg_id") or 0) in state["selected_ids"]]
-                if not picked:
-                    BulletinHelper.show_info("请先勾选至少 1 条要下载的视频")
-                    return
-                sheet.dismiss()
-                lbl = kw if kw else chat_title
-                self._submit_items(
-                    picked,
-                    folder,
-                    tags,
-                    state["media_type"],
-                    bool(dedup_cb.isChecked()),
-                    title=f"[{folder}] {lbl} ({len(picked)} 条)",
-                )
-            else:
-                sheet.dismiss()
-                self._submit_search(chat_id, kw, 20, folder, tags, state["media_type"], bool(dedup_cb.isChecked()))
-
-        cta.setOnClickListener(OnClickListener(on_submit))
-        box.addView(cta)
-
-        # Auto-trigger preview immediately when linked from Telegram native 🔍 search!
-        if prefill_query:
-            run_preview(False)
-
-        self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
-        return box
-
-    def _build_tab_basket(self, ctx, colors, sheet):
-        box = LinearLayout(ctx)
-        box.setOrientation(LinearLayout.VERTICAL)
-
-        if not self.basket:
-            empty = TextView(ctx)
-            empty.setText("待下清单目前为空。\n\n刷频道时单击任意视频 →「加入待下清单」，收集完再长按右下角圆钮一键批量提交！")
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-            empty.setTextColor(colors["subtext"])
-            empty.setPadding(dp(6), dp(20), dp(6), dp(20))
-            box.addView(empty)
-            return box
-
-        hdr = LinearLayout(ctx)
-        hdr.setOrientation(LinearLayout.HORIZONTAL)
-        hdr.setGravity(Gravity.CENTER_VERTICAL)
-        info = TextView(ctx)
-        info.setText(f"已收集 {len(self.basket)} 条消息准备批量下载")
-        info.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-        info.setTypeface(Typeface.DEFAULT_BOLD)
-        info.setTextColor(colors["text"])
-        info.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-        hdr.addView(info)
-
-        clr = TextView(ctx)
-        clr.setText("清空清单")
-        clr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-        clr.setTypeface(Typeface.DEFAULT_BOLD)
-        clr.setTextColor(colors["danger"])
-        clr.setPadding(dp(8), dp(4), dp(4), dp(4))
-
-        def on_clear(_v):
-            self.basket.clear()
-            self._refresh_fab_badges()
-            sheet.dismiss()
-            BulletinHelper.show_info("已清空待下清单")
-
-        clr.setOnClickListener(OnClickListener(on_clear))
-        hdr.addView(clr)
-        box.addView(hdr)
-
-        # Preview first 5 items
-        preview_list = LinearLayout(ctx)
-        preview_list.setOrientation(LinearLayout.VERTICAL)
-        preview_list.setBackground(make_round_bg(colors["card"], 10))
-        preview_list.setPadding(dp(10), dp(8), dp(10), dp(8))
-        plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        plp.topMargin = dp(6)
-        plp.bottomMargin = dp(6)
-        for idx, it in enumerate(self.basket[:5]):
-            line = TextView(ctx)
-            snippet = (it.get("text") or "").replace("\n", " ")[:24]
-            line.setText(f"{idx + 1}. {it['chat_title']} #{it['msg_id']}" + (f" · {snippet}" if snippet else ""))
-            line.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-            line.setTextColor(colors["subtext"])
-            preview_list.addView(line)
-        if len(self.basket) > 5:
-            more = TextView(ctx)
-            more.setText(f"... 还有 {len(self.basket) - 5} 条")
-            more.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-            more.setTextColor(colors["subtext"])
-            preview_list.addView(more)
-        box.addView(preview_list, plp)
-
-        picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
-            ctx, colors, self._get_last_folder(), self._get_last_tags(), []
-        )
-        box.addView(picker_view)
-
-        state = {"media_type": self._get_media_type_key()}
-        box.addView(self._make_section_label(ctx, colors, "媒体类型", top_dp=10, bottom_dp=5))
-        box.addView(
-            self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
-        )
-
-        dedup_cb = CheckBox(ctx)
-        dedup_cb.setText(" 启用 SQLite 数据库查重")
+        dedup_cb.setText(" 启用 SQLite 数据库查重（自动跳过已下载）")
         dedup_cb.setChecked(bool(self.get_setting("default_dedup", True)))
         dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
         dedup_cb.setTextColor(colors["text"])
@@ -2300,7 +1964,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(dedup_cb, dlp)
 
         cta = TextView(ctx)
-        cta.setText(f"一键提交全部 {len(self.basket)} 条到 VPS")
+        cta.setText("用 TG 官方索引匹配并推送到 VPS")
         cta.setGravity(Gravity.CENTER)
         cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
         cta.setTypeface(Typeface.DEFAULT_BOLD)
@@ -2309,10 +1973,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         cta.setPadding(dp(14), dp(12), dp(14), dp(12))
 
         def on_submit(_v):
+            kw = str(kw_input.getText().toString()).strip()
             folder, tags = get_picker()
-            batch = list(self.basket)
             sheet.dismiss()
-            self._submit_items(batch, folder, tags, state["media_type"], bool(dedup_cb.isChecked()), clear_basket=True)
+            self._search_official_and_push(
+                dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], bool(dedup_cb.isChecked())
+            )
 
         cta.setOnClickListener(OnClickListener(on_submit))
         box.addView(cta)
@@ -2364,7 +2030,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     tasks = data.get("tasks") or []
                     stats = data.get("history_stats") or {}
                     self.has_running_tasks = any(t.get("status") in ("running", "pending") for t in tasks)
-                    self._refresh_fab_badges()
+                    self._refresh_fab_dots()
 
                     def render():
                         route_badge.setText(f"⚡ {route}")
@@ -2423,7 +2089,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             card.addView(meta)
 
                             if st in ("running", "pending"):
-                                pb = ProgressBar(ctx, None, 16842872)  # progressBarStyleHorizontal
+                                pb = ProgressBar(ctx, None, 16842872)
                                 pb.setMax(100)
                                 pb.setProgress(int(t.get("progress") or 0))
                                 pblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(5))
@@ -2504,8 +2170,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         update_summary()
 
-        # Direct VPS Connection Editor (instant view + save to SharedPreferences & persist file)
-        box.addView(self._make_section_label(ctx, colors, "VPS 连接配置（保存后自动持久化，更新插件不丢失）", top_dp=6, bottom_dp=4))
+        box.addView(self._make_section_label(ctx, colors, "VPS 连接配置（保存后自动持久化，更新插件不丢失）", top_dp=10, bottom_dp=4))
 
         p_input = self._make_edit_text(ctx, colors, "首选地址（如 http://100.x.x.x:8090）", str(self.get_setting("primary_url", "")))
         box.addView(p_input)
@@ -2542,15 +2207,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         save_cfg_btn.setOnClickListener(OnClickListener(on_save_cfg))
         box.addView(save_cfg_btn, scblp)
 
-        # Action buttons row
         btn_row = LinearLayout(ctx)
         btn_row.setOrientation(LinearLayout.HORIZONTAL)
         brlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        brlp.topMargin = dp(10)
+        brlp.topMargin = dp(6)
         brlp.bottomMargin = dp(12)
 
         sync_btn = TextView(ctx)
-        sync_btn.setText("🔄 立即同步 VPS 库")
+        sync_btn.setText("🔄 同步 VPS 标签库")
         sync_btn.setGravity(Gravity.CENTER)
         sync_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         sync_btn.setTypeface(Typeface.DEFAULT_BOLD)
@@ -2575,10 +2239,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(btn_row, brlp)
 
         def on_sync(_v):
-            def done(_changed):
-                update_summary()
-                BulletinHelper.show_success("已与 VPS SQLite 完成双向同步")
-            self._sync_libraries_async(done)
+            self._sync_libraries_async(lambda _c: (update_summary(), BulletinHelper.show_success("已与 VPS 完成双向同步")))
 
         def on_ping(_v):
             def worker():
@@ -2589,12 +2250,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     BulletinHelper.show_success(f"连通正常：{route} · tdl {ver}")
                 except Exception as e:
                     BulletinHelper.show_error(f"连接失败: {e}")
+
             run_on_queue(worker)
 
         sync_btn.setOnClickListener(OnClickListener(on_sync))
         ping_btn.setOnClickListener(OnClickListener(on_ping))
 
-        # Quick toggles
         fab_cb = CheckBox(ctx)
         fab_cb.setText(" 显示右下角 42dp 官方风格圆钮（重进频道生效）")
         fab_cb.setChecked(bool(self.get_setting("show_fab", True)))
@@ -2620,7 +2281,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(rem_cb)
 
         tip = TextView(ctx)
-        tip.setText("\n🔒 防重置保护已开启：VPS 地址、API_TOKEN 与常用标签库会自动备份到应用私有目录，后续从仓库更新插件时自动无感恢复。")
+        tip.setText("\n🔒 防重置保护已开启：配置会自动备份到应用私有目录，后续从仓库更新插件时自动无感恢复。")
         tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
         tip.setTextColor(colors["green_text"])
         box.addView(tip)

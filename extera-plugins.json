@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "VPS 快捷下载 (tdl)",
-      "description": "Telegram 原生 🔍 搜索联动 + 实时结果预览勾选 + 42dp 原生圆钮 + 顶部栏图标 + 工作台直连配置持久化。",
+      "description": "v3.0 精简版：100% 复用 Telegram 官方搜索与原生多选 + 直调官方 TL_messages_search + 42dp 原生圆钮 + 自动写 #标签 衔接 tg-up。",
       "author": "Aoki222",
-      "version": "2.3.0",
+      "version": "3.0.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "5ae90c9a224a88703fed3ced95503aa406bd4370655129e91d77c7f74823a511",
-      "size": 112002,
-      "updated_at": "2026-12-10T13:28:12Z"
+      "sha256": "f011b880a021ed88fa0cfbf8e3946074329d1183389c9916dc77d463b6ab5fda",
+      "size": 94911,
+      "updated_at": "2026-12-11T09:23:04Z"
     }
   ]
 }
