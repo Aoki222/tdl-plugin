@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "优雅的频道媒体收藏与整理工具。"
 __author__ = "Aoki222"
-__version__ = "3.3.1"
+__version__ = "3.4.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -355,6 +355,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
     def __init__(self):
         super().__init__()
         self.last_route_label: str = "未连接"
+        self.last_fast_route: str = ""  # "primary" | "fallback"
         self.has_running_tasks: bool = False
         self.dialog_search_queries: Dict[int, str] = {}
         self._fab_entries: List[Tuple[Any, Any]] = []  # (wrap, dot)
@@ -522,7 +523,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="default_folder",
                 text="默认保存文件夹",
                 default="default",
-                subtext="对应目标归档目录与 Topic 话题名",
+                subtext="对应 VPS 目标子目录（若配合 tg-up 将自动映射为 Topic 话题名）",
                 icon="msg_folders",
             ),
             Selector(
@@ -1151,16 +1152,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         token = str(self.get_setting("api_token", "")).strip()
         self._backup_settings_to_disk()
 
-        t_primary = read_timeout if read_timeout > 0 else 2.5
-        t_fallback = (read_timeout + 5.0) if read_timeout > 0 else 6.0
+        t_primary = read_timeout if read_timeout > 0 else 1.0
+        t_fallback = (read_timeout + 4.0) if read_timeout > 0 else 5.0
 
         endpoints = []
         if primary:
-            endpoints.append((primary, "Tailscale 内网", t_primary))
+            endpoints.append(("primary", primary, "Tailscale 内网", t_primary))
         if fallback and fallback != primary:
-            endpoints.append((fallback, "公网备用", t_fallback))
+            endpoints.append(("fallback", fallback, "公网备用", t_fallback))
+        if self.last_fast_route == "fallback" and len(endpoints) == 2:
+            endpoints = [endpoints[1], endpoints[0]]
         if not endpoints:
-            raise RuntimeError("请先填写 VPS 地址（工作台 → 标签/设置）")
+            raise RuntimeError("请先填写 VPS 地址（工作台 → 设置）")
 
         headers = {"Content-Type": "application/json"}
         if token:
@@ -1169,7 +1172,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         raw_body = json.dumps(body).encode("utf-8") if body is not None else None
         last_err = None
 
-        for base_url, label, timeout_sec in endpoints:
+        for route_key, base_url, label, timeout_sec in endpoints:
             full_url = f"{base_url}{path}"
             req = urllib.request.Request(full_url, data=raw_body, headers=headers, method=method)
             try:
@@ -1177,6 +1180,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     text = resp.read().decode("utf-8", errors="replace")
                     data = json.loads(text) if text.strip() else {}
                     self.last_route_label = label
+                    self.last_fast_route = route_key
                     return data, label
             except urllib.error.HTTPError as he:
                 err_text = he.read().decode("utf-8", errors="replace")
@@ -1457,6 +1461,33 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         fetch_page(0)
 
+    def _launch_official_search(self, query: str):
+        """Open Telegram's native channel search UI with the given query (pure search, no download)."""
+        q = (query or "").strip()
+        if not q:
+            self._toast_info("请输入要搜索的关键词或 #标签")
+            return
+
+        def _open():
+            try:
+                frag = get_last_fragment()
+                if frag is None:
+                    self._toast_error("未找到当前频道页面")
+                    return
+                for mname in ("openSearchWithText", "searchMessagesInChat"):
+                    try:
+                        fn = getattr(frag, mname, None)
+                        if fn is not None:
+                            fn(q)
+                            return
+                    except Exception:
+                        pass
+                self._toast_error("当前客户端版本不支持直接唤起搜索框")
+            except Exception as e:
+                self._toast_error(f"唤起官方搜索失败: {e}")
+
+        run_on_ui_thread(_open)
+
     def _submit_items(
         self,
         items: List[Dict[str, Any]],
@@ -1469,6 +1500,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         clean_folder = sanitize_folder_name(folder)
         clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
         self._record_local_usage(clean_folder, clean_tags)
+        self._toast_info(f"⏳ 正在推送 {len(items)} 项到 VPS...")
 
         payload = {
             "title": title or f"[{clean_folder}] 批量下载 ({len(items)} 条)",
@@ -1507,6 +1539,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         media_type: str,
         dedup: bool,
     ):
+        self._toast_info("⏳ 正在提交全频道归档任务到 VPS...")
         payload = {
             "chat_id": chat_id,
             "keyword": keyword,
@@ -2207,9 +2240,64 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             pblp.topMargin = dp(6)
             box.addView(preset_badge, pblp)
 
-        box.addView(self._make_section_label(ctx, colors, "筛选词（留空归档全频道）", top_dp=10, bottom_dp=4))
-        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 或关键词，留空归档全部", prefill_query)
-        box.addView(kw_input)
+        # Independent Official Telegram Search Launcher (pure search, decoupled from download)
+        box.addView(self._make_section_label(ctx, colors, "🔍 独立官方搜索（直接唤起 TG 原生结果，不触发下载）", top_dp=6, bottom_dp=4))
+        search_row = LinearLayout(ctx)
+        search_row.setOrientation(LinearLayout.HORIZONTAL)
+        search_row.setGravity(Gravity.CENTER_VERTICAL)
+
+        kw_input = self._make_edit_text(ctx, colors, "输入关键词或 #标签", prefill_query)
+        kw_input.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+        search_row.addView(kw_input)
+
+        go_search_btn = TextView(ctx)
+        go_search_btn.setText("去官方搜索")
+        go_search_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        go_search_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        go_search_btn.setTextColor(colors["accent_text"])
+        go_search_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
+        go_search_btn.setPadding(dp(11), dp(9), dp(11), dp(9))
+        gsblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        gsblp.leftMargin = dp(6)
+        search_row.addView(go_search_btn, gsblp)
+        box.addView(search_row)
+
+        def on_go_search(_v):
+            q_val = str(kw_input.getText().toString()).strip()
+            if not q_val:
+                self._toast_info("请输入关键词或点击下方 #标签")
+                return
+            sheet.dismiss()
+            self._launch_official_search(q_val)
+
+        go_search_btn.setOnClickListener(OnClickListener(on_go_search))
+
+        # Quick #tag pills for 1-tap official search
+        cached_tags = self._get_cached_tags()
+        if cached_tags:
+            qtag_scroll = HorizontalScrollView(ctx)
+            qtag_scroll.setHorizontalScrollBarEnabled(False)
+            qtag_row = LinearLayout(ctx)
+            qtag_row.setOrientation(LinearLayout.HORIZONTAL)
+            qtag_scroll.addView(qtag_row)
+            for t in cached_tags[:12]:
+                pill = TextView(ctx)
+                pill.setText(f"🔍 #{t}")
+                pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                pill.setTypeface(Typeface.DEFAULT_BOLD)
+                pill.setTextColor(colors["gold_text"])
+                pill.setBackground(make_round_bg(colors["gold_bg"], 12, colors["gold_border"], 0.8))
+                pill.setPadding(dp(10), dp(5), dp(10), dp(5))
+                lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 0, dp(6), 0)
+                pill.setLayoutParams(lp)
+                pill.setOnClickListener(OnClickListener(lambda _v, tag_q=f"#{t}": (sheet.dismiss(), self._launch_official_search(tag_q))))
+                qtag_row.addView(pill)
+            qtlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            qtlp.topMargin = dp(6)
+            box.addView(qtag_scroll, qtlp)
+
+        box.addView(self._make_section_label(ctx, colors, "📦 全频道归档下载", top_dp=12, bottom_dp=4))
 
         state = {"media_type": init_mt, "count": 20}
         box.addView(self._make_section_label(ctx, colors, "媒体与数量", top_dp=10, bottom_dp=5))
@@ -2248,23 +2336,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         cta.setPadding(dp(14), dp(12), dp(14), dp(12))
 
         def on_submit(_v):
-            kw = str(kw_input.getText().toString()).strip()
             folder, tags = get_picker()
             dedup_val = bool(dedup_cb.isChecked())
             self._record_channel_preset(chat_id, chat_title, folder, tags, state["media_type"], dedup_val)
             sheet.dismiss()
-            if kw:
-                # Independent index search mode (with automatic VPS fallback)
-                self._search_official_and_push(
-                    dialog_id, chat_id, chat_title, slug, kw, state["count"], folder, tags, state["media_type"], dedup_val
-                )
-            else:
-                # Direct whole-channel download (decoupled from search index)
-                clean_folder = sanitize_folder_name(folder)
-                clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
-                self._submit_vps_search_fallback(
-                    chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], dedup_val
-                )
+            clean_folder = sanitize_folder_name(folder)
+            clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
+            self._submit_vps_search_fallback(
+                chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], dedup_val
+            )
 
         cta.setOnClickListener(OnClickListener(on_submit))
         box.addView(cta)

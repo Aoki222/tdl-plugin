@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v3.3.1 修复向日葵矢量绘制 Paint.setColor(long) 重载冲突；Kinari 暖白 & 柚黄 SunBloom 日夜双色主题 + 按频道记忆配置。",
+      "description": "v3.4.0 线路记忆极速直连 + 0ms 即时推送反馈 + 独立唤起 Telegram 官方搜索（与下载彻底解耦）。",
       "author": "Aoki222",
-      "version": "3.3.1",
+      "version": "3.4.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "bf85309d8c9e35ca6d2bed37fe760703b273f41f93be0687c2b738226d68532f",
-      "size": 107186,
-      "updated_at": "2026-12-11T13:25:10Z"
+      "sha256": "94d80d7e27ecc3b9ededec599428c151be1929f8b71eccb0bd2f3185bcf73e7d",
+      "size": 111224,
+      "updated_at": "2026-12-11T14:15:19Z"
     }
   ]
 }
