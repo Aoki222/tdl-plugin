@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v3.4.0 线路记忆极速直连 + 0ms 即时推送反馈 + 独立唤起 Telegram 官方搜索（与下载彻底解耦）。",
+      "description": "v3.5.0 官方搜索精确命中数探测 + 自定义输入前 N 条/全部下载 + 保留频道独立标签记忆。",
       "author": "Aoki222",
-      "version": "3.4.0",
+      "version": "3.5.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "94d80d7e27ecc3b9ededec599428c151be1929f8b71eccb0bd2f3185bcf73e7d",
-      "size": 111224,
-      "updated_at": "2026-12-11T14:15:19Z"
+      "sha256": "720f1655e8b6c011f707934c0e88d2c532e873bec3988e92245c444bbfb78f21",
+      "size": 114211,
+      "updated_at": "2026-12-11T14:25:07Z"
     }
   ]
 }

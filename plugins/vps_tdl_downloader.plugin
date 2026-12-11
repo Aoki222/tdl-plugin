@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "优雅的频道媒体收藏与整理工具。"
 __author__ = "Aoki222"
-__version__ = "3.4.0"
+__version__ = "3.5.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -1461,6 +1461,48 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         fetch_page(0)
 
+    def _probe_official_search_count(self, dialog_id: int, keyword: str, media_type: str, on_count):
+        """Lightweight limit=1 TL_messages_search to fetch official total hit count (response.count)."""
+        kw = (keyword or "").strip()
+        if not kw or dialog_id == 0:
+            return
+        mc = get_messages_controller()
+        if mc is None:
+            return
+        try:
+            peer = mc.getInputPeer(dialog_id)
+        except Exception:
+            peer = None
+        if peer is None:
+            return
+        try:
+            req = TLRPC.TL_messages_search()
+            req.peer = peer
+            req.q = kw
+            req.filter = self._tl_media_filter(media_type)
+            req.offset_id = 0
+            req.add_offset = 0
+            req.limit = 1
+            req.max_id = 0
+            req.min_id = 0
+            req.hash = 0
+
+            def on_resp(response, error):
+                if error is not None or response is None:
+                    return
+                try:
+                    cnt = int(getattr(response, "count", 0) or 0)
+                    if cnt <= 0:
+                        msgs = getattr(response, "messages", None)
+                        cnt = len(msgs) if msgs else 0
+                    run_on_ui_thread(lambda c=cnt: on_count(c))
+                except Exception:
+                    pass
+
+            send_request(req, on_resp)
+        except Exception:
+            pass
+
     def _launch_official_search(self, query: str):
         """Open Telegram's native channel search UI with the given query (pure search, no download)."""
         q = (query or "").strip()
@@ -2216,7 +2258,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         if prefill_query:
             link_banner = TextView(ctx)
-            link_banner.setText(f"🌱 已同步搜索词：{prefill_query}")
+            link_banner.setText(f"🎯 当前官方搜索：「{prefill_query}」（正在探测官方命中数...）")
             link_banner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             link_banner.setTypeface(Typeface.DEFAULT_BOLD)
             link_banner.setTextColor(colors["green_text"])
@@ -2225,6 +2267,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             lblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lblp.topMargin = dp(4)
             box.addView(link_banner, lblp)
+
+            def on_hit_count(total_hits: int):
+                try:
+                    link_banner.setText(f"🎯 官方搜索「{prefill_query}」共命中 {total_hits} 条")
+                except Exception:
+                    pass
+
+            self._probe_official_search_count(dialog_id, prefill_query, self._get_media_type_key(), on_hit_count)
 
         init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
 
@@ -2300,14 +2350,30 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box.addView(self._make_section_label(ctx, colors, "📦 全频道归档下载", top_dp=12, bottom_dp=4))
 
         state = {"media_type": init_mt, "count": 20}
-        box.addView(self._make_section_label(ctx, colors, "媒体与数量", top_dp=10, bottom_dp=5))
+        box.addView(self._make_section_label(ctx, colors, "媒体与数量（支持自定义前 N 条，0 = 全部）", top_dp=10, bottom_dp=5))
         box.addView(
             self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v))
         )
-        c_row = self._build_pill_row(ctx, colors, COUNT_OPTIONS, state["count"], lambda v: state.__setitem__("count", v))
+
+        count_input = self._make_edit_text(ctx, colors, "自定义前 N 条（留空或 0 = 全部）", "20")
+        try:
+            from android.text import InputType
+            count_input.setInputType(InputType.TYPE_CLASS_NUMBER)
+        except Exception:
+            pass
+
+        def on_pick_count(v: int):
+            state["count"] = v
+            count_input.setText(str(v) if v > 0 else "0")
+
+        c_row = self._build_pill_row(ctx, colors, COUNT_OPTIONS, state["count"], on_pick_count)
         clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         clp.topMargin = dp(7)
         box.addView(c_row, clp)
+
+        cilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        cilp.topMargin = dp(6)
+        box.addView(count_input, cilp)
 
         picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
             ctx, colors, init_folder, init_tags, []
@@ -2339,12 +2405,23 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             folder, tags = get_picker()
             dedup_val = bool(dedup_cb.isChecked())
             self._record_channel_preset(chat_id, chat_title, folder, tags, state["media_type"], dedup_val)
+            raw_cnt = str(count_input.getText().toString()).strip()
+            try:
+                target_cnt = max(0, int(raw_cnt)) if raw_cnt else 0
+            except Exception:
+                target_cnt = state["count"]
+            q_now = str(kw_input.getText().toString()).strip()
             sheet.dismiss()
-            clean_folder = sanitize_folder_name(folder)
-            clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
-            self._submit_vps_search_fallback(
-                chat_id, "", state["count"], clean_folder, clean_tags, state["media_type"], dedup_val
-            )
+            if q_now:
+                self._search_official_and_push(
+                    dialog_id, chat_id, chat_title, slug, q_now, target_cnt, folder, tags, state["media_type"], dedup_val
+                )
+            else:
+                clean_folder = sanitize_folder_name(folder)
+                clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
+                self._submit_vps_search_fallback(
+                    chat_id, "", target_cnt, clean_folder, clean_tags, state["media_type"], dedup_val
+                )
 
         cta.setOnClickListener(OnClickListener(on_submit))
         box.addView(cta)
