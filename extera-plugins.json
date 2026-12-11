@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "Aoki222 Plugins",
-  "description": "Helios 拾光 · 日系清新向日葵频道媒体归档插件",
+  "description": "exteraGram / AyuGram VPS 快捷下载插件仓库",
   "author": "Aoki222",
   "homepage": "https://github.com/Aoki222/tdl-plugin",
   "plugins": [
@@ -17,9 +17,9 @@
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "6296d610bbbef4645f6da8249e64c1f73d61154c7262f3bfbc95f65b4334f395",
-      "size": 107225,
-      "updated_at": "2026-12-11T13:21:33Z"
+      "sha256": "bf85309d8c9e35ca6d2bed37fe760703b273f41f93be0687c2b738226d68532f",
+      "size": 107186,
+      "updated_at": "2026-12-11T13:25:10Z"
     }
   ]
 }
