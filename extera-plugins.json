@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v3.5.0 官方搜索精确命中数探测 + 自定义输入前 N 条/全部下载 + 保留频道独立标签记忆。",
+      "description": "v4.0.0 可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览（点击跳转聊天位置且面板不消失）+ 独立搜索与下载。",
       "author": "Aoki222",
-      "version": "3.5.0",
+      "version": "4.0.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "720f1655e8b6c011f707934c0e88d2c532e873bec3988e92245c444bbfb78f21",
-      "size": 114211,
-      "updated_at": "2026-12-11T14:25:07Z"
+      "sha256": "695b82c4dac3af81233208d95e69b01c5bcbf49001d4a4933c117336a40a8d61",
+      "size": 130708,
+      "updated_at": "2026-12-12T12:27:21Z"
     }
   ]
 }
