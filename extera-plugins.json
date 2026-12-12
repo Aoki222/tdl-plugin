@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v4.0.0 可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览（点击跳转聊天位置且面板不消失）+ 独立搜索与下载。",
+      "description": "v4.1.0 自动展开混合相册媒体组（grouped_id），支持按「仅视频/仅图片」秒滤条单，图+视频混发再也不会漏掉视频。",
       "author": "Aoki222",
-      "version": "4.0.0",
+      "version": "4.1.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "695b82c4dac3af81233208d95e69b01c5bcbf49001d4a4933c117336a40a8d61",
-      "size": 130708,
-      "updated_at": "2026-12-12T12:27:21Z"
+      "sha256": "588ae0e79053be28b9fd78c255333adaaf4a2a52036dceb8137a71869af876b5",
+      "size": 136268,
+      "updated_at": "2026-12-12T12:40:52Z"
     }
   ]
 }

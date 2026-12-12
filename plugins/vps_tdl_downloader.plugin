@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "Aoki222"
-__version__ = "4.0.0"
+__version__ = "4.1.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -1044,6 +1044,140 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             return TLRPC.TL_inputMessagesFilterMusic()
         return TLRPC.TL_inputMessagesFilterEmpty()
 
+    def _parse_tl_message(self, m, chat_id: int, slug: str) -> Optional[Dict[str, Any]]:
+        try:
+            mid = int(m.id)
+            if mid <= 0:
+                return None
+            msg_text = str(getattr(m, "message", "") or "")
+            date_ts = int(getattr(m, "date", 0) or 0)
+            grouped_id = int(getattr(m, "grouped_id", 0) or 0)
+            file_size = 0
+            file_name = ""
+            kind_key = "text"
+            kind_label = "💬 文本"
+
+            media = getattr(m, "media", None)
+            if media is not None:
+                m_cls = str(media.getClass().getSimpleName()) if hasattr(media, "getClass") else ""
+                if "Photo" in m_cls or getattr(media, "photo", None) is not None:
+                    kind_key = "photo"
+                    kind_label = "🖼 图片"
+                doc = getattr(media, "document", None)
+                if doc is not None:
+                    file_size = int(getattr(doc, "size", 0) or 0)
+                    mime = str(getattr(doc, "mime_type", "") or "").lower()
+                    attrs = getattr(doc, "attributes", None)
+                    if attrs is not None:
+                        asz = int(attrs.size()) if hasattr(attrs, "size") else len(attrs)
+                        for j in range(asz):
+                            a = attrs.get(j) if hasattr(attrs, "get") else attrs[j]
+                            fn = getattr(a, "file_name", None)
+                            if fn:
+                                file_name = str(fn)
+                                break
+                    ext_low = os.path.splitext(file_name)[1].lower()
+                    if mime.startswith("video/") or ext_low in (".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".m4v", ".ts"):
+                        kind_key = "video"
+                        kind_label = "🎬 视频"
+                    elif mime.startswith("audio/") or ext_low in (".mp3", ".flac", ".m4a", ".ogg", ".wav", ".aac", ".opus"):
+                        kind_key = "audio"
+                        kind_label = "🎵 音频"
+                    else:
+                        kind_key = "other"
+                        kind_label = "📄 文件"
+                elif kind_key == "text":
+                    kind_key = "other"
+                    kind_label = "📎 媒体"
+
+            return {
+                "chat_id": chat_id,
+                "msg_id": mid,
+                "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{chat_id}/{mid}",
+                "text": msg_text,
+                "date": date_ts,
+                "size": file_size,
+                "file_name": file_name,
+                "kind": kind_label,
+                "kind_key": kind_key,
+                "grouped_id": grouped_id,
+            }
+        except Exception:
+            return None
+
+    def _expand_grouped_albums(self, peer, chat_id: int, slug: str, base_items: List[Dict[str, Any]], on_done):
+        """Expand mixed media groups (grouped_id != 0) so videos inside a photo+video album are never lost."""
+        grouped_anchors = [it for it in base_items if it.get("grouped_id")]
+        if not grouped_anchors:
+            on_done(base_items)
+            return
+
+        group_captions: Dict[int, str] = {}
+        existing_ids = {int(it["msg_id"]) for it in base_items}
+        probe_ids: List[int] = []
+        seen_probe = set()
+
+        for anc in grouped_anchors:
+            gid = int(anc["grouped_id"])
+            if gid not in group_captions and anc.get("text"):
+                group_captions[gid] = anc["text"]
+            mid = int(anc["msg_id"])
+            for cand in range(max(1, mid - 9), mid + 10):
+                if cand not in existing_ids and cand not in seen_probe:
+                    seen_probe.add(cand)
+                    probe_ids.append(cand)
+            if len(probe_ids) >= 95:
+                break
+
+        if not probe_ids:
+            on_done(base_items)
+            return
+
+        try:
+            if isinstance(peer, TLRPC.TL_inputPeerChannel):
+                req = TLRPC.TL_channels_getMessages()
+                ic = TLRPC.TL_inputChannel()
+                ic.channel_id = peer.channel_id
+                ic.access_hash = peer.access_hash
+                req.channel = ic
+            else:
+                req = TLRPC.TL_messages_getMessages()
+            for pid in probe_ids:
+                req.id.add(jint(pid))
+        except Exception:
+            on_done(base_items)
+            return
+
+        def on_siblings(resp, err):
+            try:
+                if err is not None or resp is None:
+                    on_done(base_items)
+                    return
+                by_id = {int(it["msg_id"]): it for it in base_items}
+                target_gids = {int(a["grouped_id"]) for a in grouped_anchors}
+                raw_msgs = getattr(resp, "messages", None)
+                if raw_msgs is not None:
+                    sz = int(raw_msgs.size()) if hasattr(raw_msgs, "size") else len(raw_msgs)
+                    for i in range(sz):
+                        m = raw_msgs.get(i) if hasattr(raw_msgs, "get") else raw_msgs[i]
+                        parsed = self._parse_tl_message(m, chat_id, slug)
+                        if parsed is None:
+                            continue
+                        gid = int(parsed.get("grouped_id") or 0)
+                        if gid and gid in target_gids and parsed["msg_id"] not in by_id:
+                            if not parsed["text"] and gid in group_captions:
+                                parsed["text"] = f"[相册] {group_captions[gid]}"
+                            by_id[parsed["msg_id"]] = parsed
+                merged = sorted(by_id.values(), key=lambda x: int(x.get("msg_id") or 0), reverse=True)
+                on_done(merged)
+            except Exception:
+                on_done(base_items)
+
+        try:
+            send_request(req, on_siblings)
+        except Exception:
+            on_done(base_items)
+
     def _run_pure_official_search(
         self,
         chat_activity,
@@ -1057,7 +1191,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         on_result,
         on_error,
     ):
-        """Calls Telegram official TL_messages_search strictly — zero VPS fallback."""
+        """Calls Telegram official TL_messages_search strictly and expands grouped albums."""
         kw = (keyword or "").strip()
         peer = self._resolve_input_peer(chat_activity, dialog_id)
         if peer is None:
@@ -1099,45 +1233,23 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     for i in range(sz):
                         m = raw_msgs.get(i) if hasattr(raw_msgs, "get") else raw_msgs[i]
                         try:
-                            mid = int(m.id)
-                            last_id = mid
-                            if mid <= 0:
-                                continue
-                            msg_text = str(getattr(m, "message", "") or "")
-                            date_ts = int(getattr(m, "date", 0) or 0)
-                            file_size = 0
-                            file_name = ""
-                            media = getattr(m, "media", None)
-                            if media is not None:
-                                doc = getattr(media, "document", None)
-                                if doc is not None:
-                                    file_size = int(getattr(doc, "size", 0) or 0)
-                                    attrs = getattr(doc, "attributes", None)
-                                    if attrs is not None:
-                                        asz = int(attrs.size()) if hasattr(attrs, "size") else len(attrs)
-                                        for j in range(asz):
-                                            a = attrs.get(j) if hasattr(attrs, "get") else attrs[j]
-                                            fn = getattr(a, "file_name", None)
-                                            if fn:
-                                                file_name = str(fn)
-                                                break
-                            items.append(
-                                {
-                                    "chat_id": chat_id,
-                                    "msg_id": mid,
-                                    "url": f"https://t.me/{slug}/{mid}" if slug else f"https://t.me/c/{chat_id}/{mid}",
-                                    "text": msg_text,
-                                    "date": date_ts,
-                                    "size": file_size,
-                                    "file_name": file_name,
-                                }
-                            )
+                            last_id = int(m.id)
                         except Exception:
                             pass
+                        parsed = self._parse_tl_message(m, chat_id, slug)
+                        if parsed is not None:
+                            items.append(parsed)
 
                 if total_count <= 0:
                     total_count = len(items)
-                run_on_ui_thread(lambda: on_result(items, total_count, last_id))
+
+                self._expand_grouped_albums(
+                    peer,
+                    chat_id,
+                    slug,
+                    items,
+                    lambda expanded: run_on_ui_thread(lambda: on_result(expanded, max(total_count, len(expanded)), last_id)),
+                )
             except Exception as ex:
                 err_s = str(ex)
                 run_on_ui_thread(lambda s=err_s: on_error(f"解析官方搜索结果异常: {s}"))
@@ -2386,9 +2498,24 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         # 2. Channel Config & Download Section (renamed CTA -> "开始下载")
         init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
 
-        box.addView(self._make_section_label(ctx, colors, "📥 下载设置（本频道独立记忆）", top_dp=10, bottom_dp=4))
+        box.addView(self._make_section_label(ctx, colors, "📥 下载设置（本频道独立记忆 · 切换类型即时过滤条单）", top_dp=10, bottom_dp=4))
         state = {"media_type": init_mt, "count": 20}
-        box.addView(self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], lambda v: state.__setitem__("media_type", v)))
+
+        def get_filtered_items() -> List[Dict[str, Any]]:
+            raw_items = saved_state.get("items") or []
+            mt = state["media_type"]
+            if mt == "all":
+                return list(raw_items)
+            return [it for it in raw_items if it.get("kind_key") == mt]
+
+        def on_media_type_change(v: str):
+            state["media_type"] = v
+            filtered = get_filtered_items()
+            saved_state["selected_ids"] = {int(x["msg_id"]) for x in filtered}
+            refresh_count_pills()
+            render_results()
+
+        box.addView(self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], on_media_type_change))
 
         # Dynamic count input + pills (updated dynamically with official total_count!)
         count_row_wrap = FrameLayout(ctx)
@@ -2430,7 +2557,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         def refresh_count_pills():
             count_row_wrap.removeAllViews()
-            total = int(saved_state.get("total_count") or 0)
+            items = get_filtered_items()
+            total = len(items) if saved_state.get("loaded") else int(saved_state.get("total_count") or 0)
             if total > 0:
                 opts = [(min(10, total), f"前 {min(10, total)}")] if total > 10 else []
                 if total > 20:
@@ -2444,17 +2572,16 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             def on_pick_c(v: int):
                 state["count"] = v
                 count_input.setText(str(v) if v > 0 else "0")
-                # If search results are loaded, also auto-select top N items in the checklist!
-                items = saved_state.get("items") or []
-                if saved_state.get("loaded") and items:
-                    slice_items = items if v == 0 else items[:v]
+                cur_items = get_filtered_items()
+                if saved_state.get("loaded") and cur_items:
+                    slice_items = cur_items if v == 0 else cur_items[:v]
                     saved_state["selected_ids"] = {int(x["msg_id"]) for x in slice_items}
                     render_results()
 
             count_row_wrap.addView(self._build_pill_row(ctx, colors, opts, state["count"], on_pick_c))
 
         def update_cta_text():
-            items = saved_state.get("items") or []
+            items = get_filtered_items()
             if saved_state.get("loaded") and items:
                 sel_cnt = len(saved_state["selected_ids"])
                 cta.setText(f"开始下载（已选 {sel_cnt} 条）" if sel_cnt > 0 else "开始下载（请勾选或填前 N 条）")
@@ -2463,7 +2590,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         def build_quick_sel_bar():
             quick_sel_row.removeAllViews()
-            items = saved_state.get("items") or []
+            items = get_filtered_items()
             if not items:
                 quick_sel_scroll.setVisibility(View.GONE)
                 return
@@ -2489,22 +2616,30 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         def render_results():
             results_box.removeAllViews()
-            items = saved_state.get("items") or []
-            total = int(saved_state.get("total_count") or len(items))
+            raw_items = saved_state.get("items") or []
+            items = get_filtered_items()
+            total_raw = int(saved_state.get("total_count") or len(raw_items))
             if not saved_state.get("loaded"):
                 search_status.setText("输入关键词点击「搜索」查看 m.message 条单，点击条单可实时跳转预览")
                 quick_sel_scroll.setVisibility(View.GONE)
                 update_cta_text()
                 return
 
-            if not items:
+            if not raw_items:
                 search_status.setText(f"官方索引未找到匹配「{saved_state.get('query', '')}」的媒体")
                 quick_sel_scroll.setVisibility(View.GONE)
                 update_cta_text()
                 return
 
+            if not items:
+                mt_lbl = dict(MEDIA_OPTIONS).get(state["media_type"], state["media_type"])
+                search_status.setText(f"官方命中 {total_raw} 项，按「{mt_lbl}」过滤后为 0 条（可在下方切回「全部」）")
+                quick_sel_scroll.setVisibility(View.GONE)
+                update_cta_text()
+                return
+
             sel_cnt = len(saved_state["selected_ids"])
-            search_status.setText(f"🎯 官方共命中 {total} 条（已加载 {len(items)} 条 · 已勾选 {sel_cnt} 条 · 点右侧文本跳转预览）")
+            search_status.setText(f"🎯 共命中 {total_raw} 项 · 当前类型 {len(items)} 条（已选 {sel_cnt} · 点右侧跳转预览）")
             build_quick_sel_bar()
 
             shown = items[: saved_state.get("visible_cap", 30)]
@@ -2531,7 +2666,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     else:
                         saved_state["selected_ids"].add(msg_id)
                         checkbox.setChecked(True)
-                    search_status.setText(f"🎯 官方共命中 {total} 条（已加载 {len(items)} 条 · 已勾选 {len(saved_state['selected_ids'])} 条 · 点右侧文本跳转预览）")
+                    search_status.setText(f"🎯 共命中 {total_raw} 项 · 当前类型 {len(items)} 条（已选 {len(saved_state['selected_ids'])} · 点右侧跳转预览）")
                     update_cta_text()
 
                 cb.setOnClickListener(OnClickListener(on_cb_tap))
@@ -2554,12 +2689,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 t1.setMaxLines(2)
                 info.addView(t1)
 
-                meta_parts = [f"#{mid}"]
+                meta_parts = [str(it.get("kind") or "📎"), f"#{mid}"]
                 if it.get("size"):
                     meta_parts.append(format_size_bytes(int(it["size"])))
                 if it.get("date"):
                     meta_parts.append(format_short_date(int(it["date"])))
-                meta_parts.append("点此跳转官方定位 ↗")
+                meta_parts.append("点此跳转 ↗")
                 t2 = TextView(ctx)
                 t2.setText(" · ".join(meta_parts))
                 t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
@@ -2585,9 +2720,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 more_btn.setPadding(dp(8), dp(7), dp(8), dp(7))
                 more_btn.setOnClickListener(OnClickListener(lambda _v: (saved_state.__setitem__("visible_cap", len(shown) + 40), render_results())))
                 results_box.addView(more_btn)
-            elif len(items) < total and saved_state.get("last_id"):
+            if len(raw_items) < total_raw and saved_state.get("last_id"):
                 fetch_more = TextView(ctx)
-                fetch_more.setText(f"继续加载官方下一页（已拉取 {len(items)} / 共 {total} 条）")
+                fetch_more.setText(f"继续加载官方下一页（已拉取 {len(raw_items)} / 共 {total_raw} 项）")
                 fetch_more.setGravity(Gravity.CENTER)
                 fetch_more.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
                 fetch_more.setTypeface(Typeface.DEFAULT_BOLD)
@@ -2622,10 +2757,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 for ni in new_items:
                     if int(ni["msg_id"]) not in existing_ids:
                         saved_state["items"].append(ni)
-                        saved_state["selected_ids"].add(int(ni["msg_id"]))
                 saved_state["total_count"] = max(total_cnt, len(saved_state["items"]))
                 saved_state["last_id"] = last_id
                 saved_state["loaded"] = True
+                saved_state["selected_ids"] = {int(x["msg_id"]) for x in get_filtered_items()}
                 refresh_count_pills()
                 render_results()
 
@@ -2633,8 +2768,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 search_status.setText(f"❌ {err_msg}")
                 self._toast_error(err_msg)
 
+            # Search using TL_inputMessagesFilterEmpty ("all") so results match Telegram native search 100%
             self._run_pure_official_search(
-                chat_activity, dialog_id, chat_id, slug, q, state["media_type"], offset, 100, on_ok, on_err
+                chat_activity, dialog_id, chat_id, slug, q, "all", offset, 100, on_ok, on_err
             )
 
         search_btn.setOnClickListener(OnClickListener(lambda _v: trigger_official_search(str(kw_input.getText().toString()), True)))
@@ -2651,7 +2787,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             except Exception:
                 target_cnt = state["count"]
 
-            items = saved_state.get("items") or []
+            items = get_filtered_items()
             if saved_state.get("loaded") and items:
                 picked = [it for it in items if int(it.get("msg_id") or 0) in saved_state["selected_ids"]]
                 if not picked:
