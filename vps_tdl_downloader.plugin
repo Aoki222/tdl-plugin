@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.1.0"
+__version__ = "4.2.0"
 __min_version__ = "11.12.0"
 
 import json
