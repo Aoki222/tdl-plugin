@@ -1,8 +1,8 @@
 __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
-__author__ = "Aoki222"
-__version__ = "4.1.0"
+__author__ = "aoki"
+__version__ = "4.2.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -515,14 +515,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="primary_url",
                 text="首选地址（Tailscale 内网）",
                 default="",
-                subtext="例如 http://100.x.x.x:8090，开着 Tailscale 时优先走内网加密直连",
+                subtext="开着 Tailscale 时优先走内网加密直连（如 http://100.x.x.x:8090）",
                 icon="msg_link",
             ),
             Input(
                 key="fallback_url",
                 text="备用地址（公网 / V2Ray）",
                 default="",
-                subtext="例如 http://你的VPS公网IP:8090，未开内网时自动无缝切换",
+                subtext="未开 Tailscale 时自动无缝切换到公网（如 http://your-vps-ip:8090）",
                 icon="msg_link",
             ),
             Input(
@@ -559,7 +559,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 key="default_folder",
                 text="默认保存文件夹",
                 default="default",
-                subtext="对应 VPS 目标子目录（若配合 tg-up 将自动映射为 Topic 话题名）",
+                subtext="对应 tg-up 的 Media 群 Topic 话题名",
                 icon="msg_folders",
             ),
             Selector(
@@ -1321,6 +1321,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 item_view = menu.addItem(998102, icon_id)
                 if item_view is None:
                     return
+                try:
+                    iv = item_view.getIconView()
+                    if iv is not None:
+                        iv.setImageBitmap(make_sunflower_bitmap(22))
+                        iv.clearColorFilter()
+                        iv.setColorFilter(None)
+                        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
+                except Exception:
+                    pass
                 item_view.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
                 item_view.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
             except Exception:
@@ -1378,6 +1387,64 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 dot_lp.topMargin = dp(4)
                 wrap.addView(dot, dot_lp)
 
+                # Restore saved free-drag offset
+                try:
+                    saved_tx = float(self.get_setting("fab_tx", 0.0) or 0.0)
+                    saved_ty = float(self.get_setting("fab_ty", 0.0) or 0.0)
+                    wrap.setTranslationX(saved_tx)
+                    wrap.setTranslationY(saved_ty)
+                except Exception:
+                    pass
+
+                drag = {"x0": 0.0, "y0": 0.0, "tx0": 0.0, "ty0": 0.0, "moved": False}
+                slop = float(dp(6))
+
+                def on_fab_touch(_v, ev):
+                    act = ev.getActionMasked()
+                    if act == MotionEvent.ACTION_DOWN:
+                        drag["x0"] = float(ev.getRawX())
+                        drag["y0"] = float(ev.getRawY())
+                        drag["tx0"] = float(wrap.getTranslationX())
+                        drag["ty0"] = float(wrap.getTranslationY())
+                        drag["moved"] = False
+                        return False
+                    if act == MotionEvent.ACTION_MOVE:
+                        dx = float(ev.getRawX()) - drag["x0"]
+                        dy = float(ev.getRawY()) - drag["y0"]
+                        if not drag["moved"] and (dx * dx + dy * dy) > (slop * slop):
+                            drag["moved"] = True
+                        if drag["moved"]:
+                            rw = max(dp(120), int(root_view.getWidth()))
+                            rh = max(dp(200), int(root_view.getHeight()))
+                            min_tx = -float(rw - dp(70))
+                            max_tx = float(dp(4))
+                            min_ty = -float(rh - dp(200))
+                            max_ty = float(dp(116))
+                            ntx = max(min_tx, min(max_tx, drag["tx0"] + dx))
+                            nty = max(min_ty, min(max_ty, drag["ty0"] + dy))
+                            wrap.setTranslationX(ntx)
+                            wrap.setTranslationY(nty)
+                            return True
+                        return False
+                    if act in (MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL):
+                        if drag["moved"]:
+                            cur_tx = float(wrap.getTranslationX())
+                            cur_ty = float(wrap.getTranslationY())
+                            rw = max(dp(120), int(root_view.getWidth()))
+                            min_tx = -float(rw - dp(70))
+                            snap_tx = min_tx if cur_tx < (min_tx / 2.0) else 0.0
+                            try:
+                                wrap.animate().translationX(float(snap_tx)).setDuration(150).start()
+                            except Exception:
+                                wrap.setTranslationX(float(snap_tx))
+                            self.set_setting("fab_tx", float(snap_tx))
+                            self.set_setting("fab_ty", float(cur_ty))
+                            self._backup_settings_to_disk()
+                            return True
+                        return False
+                    return False
+
+                btn_frame.setOnTouchListener(SimpleTouchListener(on_fab_touch))
                 btn_frame.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
                 btn_frame.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
 
@@ -1576,7 +1643,16 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         payload = {
             "title": title or f"[{clean_folder}] 批量下载 ({len(items)} 条)",
-            "items": [{"chat_id": it["chat_id"], "msg_id": it["msg_id"], "url": it["url"]} for it in items],
+            "items": [
+                {
+                    "chat_id": it["chat_id"],
+                    "msg_id": it["msg_id"],
+                    "url": it["url"],
+                    "file_name": str(it.get("file_name") or ""),
+                    "caption": str(it.get("text") or ""),
+                }
+                for it in items
+            ],
             "folder": clean_folder,
             "tags": clean_tags,
             "media_type": media_type,
@@ -2084,74 +2160,32 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         else:
             self._show_modal_workbench_fallback(dialog_id, chat_id, chat_title, slug, initial_tab, prefill_query)
 
-    def _build_workbench_content(self, ctx, colors, close_fn, shrink_fn, chat_activity, dialog_id: int, chat_id: int, chat_title: str, slug: str, initial_tab: int, prefill_query: str, is_docked: bool):
+    def _build_workbench_content(self, ctx, colors, close_fn, shrink_fn, chat_activity, dialog_id: int, chat_id: int, chat_title: str, slug: str, initial_tab: int, prefill_query: str, is_docked: bool, footer_host=None, tab_views_out=None):
         inner = LinearLayout(ctx)
         inner.setOrientation(LinearLayout.VERTICAL)
-
-        # Compact Header Card
-        hdr = LinearLayout(ctx)
-        hdr.setOrientation(LinearLayout.HORIZONTAL)
-        hdr.setGravity(Gravity.CENTER_VERTICAL)
-        hdr.setBackground(make_round_bg(colors["card"], 14, colors["border"], 1.0))
-        hdr.setPadding(dp(12), dp(9), dp(12), dp(9))
-
-        flower_iv = ImageView(ctx)
-        flower_iv.setImageBitmap(make_sunflower_bitmap(30))
-        flp = LinearLayout.LayoutParams(dp(30), dp(30))
-        flp.rightMargin = dp(8)
-        hdr.addView(flower_iv, flp)
-
-        hdr_left = LinearLayout(ctx)
-        hdr_left.setOrientation(LinearLayout.VERTICAL)
-        hdr_left.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-        title_tv = TextView(ctx)
-        title_tv.setText("Helios 拾光")
-        title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5)
-        title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-        title_tv.setTextColor(colors["text"])
-        hdr_left.addView(title_tv)
-
-        sub_hdr = TextView(ctx)
-        sub_hdr.setText(f"{chat_title} · 官方搜索 & 归档" if chat_id else "全局传输队列与设置")
-        sub_hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-        sub_hdr.setTextColor(colors["subtext"])
-        hdr_left.addView(sub_hdr)
-        hdr.addView(hdr_left)
 
         route_badge = TextView(ctx)
         route_badge.setText(f"● {self.last_route_label}")
         route_badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
         route_badge.setTypeface(Typeface.DEFAULT_BOLD)
         route_badge.setTextColor(colors["green_text"])
-        route_badge.setBackground(make_round_bg(colors["green_bg"], 10, colors["green_border"], 0.8))
-        route_badge.setPadding(dp(8), dp(3), dp(8), dp(3))
-        hdr.addView(route_badge)
 
-        inner.addView(hdr)
-
-        # 3 Pill Tabs
-        tab_bar = LinearLayout(ctx)
-        tab_bar.setOrientation(LinearLayout.HORIZONTAL)
-        tab_bar.setBackground(make_round_bg(colors["track"], 12, colors["border"], 0.8))
-        tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
-        tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        tblp.topMargin = dp(8)
-        tblp.bottomMargin = dp(8)
-
-        tab_labels = ["搜索与下载", "传输队列", "设置"]
-        tab_views = []
         content_host = FrameLayout(ctx)
+        tab_views = tab_views_out if tab_views_out is not None else []
 
         def render_tab(idx: int):
             for i, tv in enumerate(tab_views):
                 is_sel = i == idx
-                tv.setBackground(make_round_bg(colors["accent"] if is_sel else Color.TRANSPARENT, 9))
+                tv.setBackground(make_round_bg(colors["accent"] if is_sel else Color.TRANSPARENT, 8))
                 tv.setTextColor(colors["accent_text"] if is_sel else colors["subtext"])
             content_host.removeAllViews()
+            if footer_host is not None:
+                footer_host.removeAllViews()
+                footer_host.setVisibility(View.GONE)
             if idx == 0:
                 content_host.addView(
                     self._build_tab_search_and_download(
-                        ctx, colors, close_fn, shrink_fn, chat_activity, dialog_id, chat_id, chat_title, slug, prefill_query
+                        ctx, colors, close_fn, shrink_fn, chat_activity, dialog_id, chat_id, chat_title, slug, prefill_query, footer_host
                     )
                 )
             elif idx == 1:
@@ -2159,19 +2193,30 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             else:
                 content_host.addView(self._build_tab_settings(ctx, colors, route_badge))
 
-        for i, lbl in enumerate(tab_labels):
-            tv = TextView(ctx)
-            tv.setText(lbl)
-            tv.setGravity(Gravity.CENTER)
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-            tv.setTypeface(Typeface.DEFAULT_BOLD)
-            tv.setPadding(dp(4), dp(7), dp(4), dp(7))
-            tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-            tv.setOnClickListener(OnClickListener(lambda _v, t_idx=i: render_tab(t_idx)))
-            tab_views.append(tv)
-            tab_bar.addView(tv)
+        if not is_docked:
+            tab_bar = LinearLayout(ctx)
+            tab_bar.setOrientation(LinearLayout.HORIZONTAL)
+            tab_bar.setGravity(Gravity.CENTER_VERTICAL)
+            tab_bar.setBackground(make_round_bg(colors["track"], 12, colors["border"], 0.8))
+            tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
+            tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            tblp.bottomMargin = dp(8)
+            for i, lbl in enumerate(["搜索", "队列", "设置"]):
+                tv = TextView(ctx)
+                tv.setText(lbl)
+                tv.setGravity(Gravity.CENTER)
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                tv.setTypeface(Typeface.DEFAULT_BOLD)
+                tv.setPadding(dp(4), dp(7), dp(4), dp(7))
+                tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                tv.setOnClickListener(OnClickListener(lambda _v, t_idx=i: render_tab(t_idx)))
+                tab_views.append(tv)
+                tab_bar.addView(tv)
+            inner.addView(tab_bar, tblp)
+        else:
+            for i, tv in enumerate(tab_views):
+                tv.setOnClickListener(OnClickListener(lambda _v, t_idx=i: render_tab(t_idx)))
 
-        inner.addView(tab_bar, tblp)
         inner.addView(content_host)
         render_tab(initial_tab)
         return inner
@@ -2206,7 +2251,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 dm = ctx.getResources().getDisplayMetrics()
                 screen_h = int(dm.heightPixels)
                 min_h = int(screen_h * 0.16)
-                mid_h = int(screen_h * 0.46)
+                mid_h = int(screen_h * 0.48)
                 max_h = int(screen_h * 0.80)
 
                 panel = LinearLayout(ctx)
@@ -2219,9 +2264,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 except Exception:
                     pass
 
-                # Default to 52% if search results exist so user can immediately see chat above; else 62%
                 has_cached_results = bool((self.dialog_search_state.get(dialog_id) or {}).get("items"))
-                init_ratio = 0.48 if has_cached_results else 0.64
+                init_ratio = 0.50 if has_cached_results else 0.62
                 cur_h = [int(screen_h * init_ratio)]
                 plp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, cur_h[0])
                 plp.gravity = Gravity.BOTTOM
@@ -2242,56 +2286,82 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             pass
 
                 def shrink_to_preview():
-                    # Keep panel open in half-screen 42% height so jumped-to video is clearly visible above!
                     if cur_h[0] > int(screen_h * 0.46):
                         set_height_ratio(0.42)
 
-                # Top Drag-Handle + Height Control Toolbar
+                # Ultra-compact single-row top bar: drag handle + sunflower + segmented tabs + size toggle + close
                 top_bar = LinearLayout(ctx)
                 top_bar.setOrientation(LinearLayout.VERTICAL)
-                top_bar.setPadding(dp(14), dp(8), dp(14), dp(6))
-                top_bar.setBackground(make_round_bg(Color.TRANSPARENT, 0))
+                top_bar.setPadding(dp(14), dp(7), dp(14), dp(8))
 
                 drag_pill = View(ctx)
                 drag_pill.setBackground(make_round_bg(colors["subtext"], 2))
-                drag_pill.setAlpha(0.42)
-                dplp = LinearLayout.LayoutParams(dp(44), dp(4))
+                drag_pill.setAlpha(0.38)
+                dplp = LinearLayout.LayoutParams(dp(40), dp(3.5))
                 dplp.gravity = Gravity.CENTER_HORIZONTAL
-                dplp.bottomMargin = dp(8)
+                dplp.bottomMargin = dp(7)
                 top_bar.addView(drag_pill, dplp)
 
                 ctrl_row = LinearLayout(ctx)
                 ctrl_row.setOrientation(LinearLayout.HORIZONTAL)
                 ctrl_row.setGravity(Gravity.CENTER_VERTICAL)
 
-                hint_tv = TextView(ctx)
-                hint_tv.setText("↕ 拖拽调高")
-                hint_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                hint_tv.setTextColor(colors["subtext"])
-                hint_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                ctrl_row.addView(hint_tv)
+                flower_iv = ImageView(ctx)
+                flower_iv.setImageBitmap(make_sunflower_bitmap(22))
+                flp = LinearLayout.LayoutParams(dp(22), dp(22))
+                flp.rightMargin = dp(8)
+                ctrl_row.addView(flower_iv, flp)
 
-                for ratio, label in ((0.18, "迷你"), (0.45, "半屏"), (0.78, "展开")):
-                    pill = TextView(ctx)
-                    pill.setText(label)
-                    pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                    pill.setTypeface(Typeface.DEFAULT_BOLD)
-                    pill.setTextColor(colors["text"])
-                    pill.setBackground(make_round_bg(colors["card"], 10, colors["border"], 0.8))
-                    pill.setPadding(dp(9), dp(4), dp(9), dp(4))
-                    blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    blp.rightMargin = dp(5)
-                    pill.setLayoutParams(blp)
-                    pill.setOnClickListener(OnClickListener(lambda _v, r=ratio: set_height_ratio(r)))
-                    ctrl_row.addView(pill)
+                tab_bar = LinearLayout(ctx)
+                tab_bar.setOrientation(LinearLayout.HORIZONTAL)
+                tab_bar.setBackground(make_round_bg(colors["track"], 10, colors["border"], 0.8))
+                tab_bar.setPadding(dp(2), dp(2), dp(2), dp(2))
+                tblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+                tblp.rightMargin = dp(8)
+
+                tab_views = []
+                for lbl in ["搜索", "队列", "设置"]:
+                    tv = TextView(ctx)
+                    tv.setText(lbl)
+                    tv.setGravity(Gravity.CENTER)
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+                    tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    tv.setPadding(dp(4), dp(5), dp(4), dp(5))
+                    tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    tab_views.append(tv)
+                    tab_bar.addView(tv)
+                ctrl_row.addView(tab_bar, tblp)
+
+                size_state = {"expanded": False}
+                size_btn = TextView(ctx)
+                size_btn.setText("展开")
+                size_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                size_btn.setTypeface(Typeface.DEFAULT_BOLD)
+                size_btn.setTextColor(colors["text"])
+                size_btn.setBackground(make_round_bg(colors["card"], 9, colors["border"], 0.8))
+                size_btn.setPadding(dp(8), dp(5), dp(8), dp(5))
+                sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                sblp.rightMargin = dp(5)
+
+                def toggle_size(_v):
+                    size_state["expanded"] = not size_state["expanded"]
+                    if size_state["expanded"]:
+                        set_height_ratio(0.78)
+                        size_btn.setText("半屏")
+                    else:
+                        set_height_ratio(0.46)
+                        size_btn.setText("展开")
+
+                size_btn.setOnClickListener(OnClickListener(toggle_size))
+                ctrl_row.addView(size_btn, sblp)
 
                 close_btn = TextView(ctx)
-                close_btn.setText("收起 ✕")
-                close_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                close_btn.setText("✕")
+                close_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
                 close_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                close_btn.setTextColor(colors["danger"])
-                close_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 0.8))
-                close_btn.setPadding(dp(9), dp(4), dp(9), dp(4))
+                close_btn.setTextColor(colors["subtext"])
+                close_btn.setBackground(make_round_bg(colors["card"], 9, colors["border"], 0.8))
+                close_btn.setPadding(dp(9), dp(5), dp(9), dp(5))
                 close_btn.setOnClickListener(OnClickListener(lambda _v: close_panel()))
                 ctrl_row.addView(close_btn)
                 top_bar.addView(ctrl_row)
@@ -2318,14 +2388,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 top_bar.setOnTouchListener(SimpleTouchListener(on_drag))
                 panel.addView(top_bar)
 
+                footer_host = FrameLayout(ctx)
+                footer_host.setVisibility(View.GONE)
+
                 scroll = ScrollView(ctx)
-                scroll.setPadding(dp(14), 0, dp(14), dp(16))
+                scroll.setPadding(dp(14), 0, dp(14), dp(10))
                 scroll.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0))
                 content_view = self._build_workbench_content(
-                    ctx, colors, close_panel, shrink_to_preview, chat_activity, dialog_id, chat_id, chat_title, slug, initial_tab, prefill_query, True
+                    ctx, colors, close_panel, shrink_to_preview, chat_activity, dialog_id, chat_id, chat_title, slug, initial_tab, prefill_query, True, footer_host, tab_views
                 )
                 scroll.addView(content_view)
                 panel.addView(scroll)
+                panel.addView(footer_host, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
                 root_view.addView(panel, plp)
                 self._docked_panels[id(chat_activity)] = panel
@@ -2346,7 +2420,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 root = LinearLayout(activity)
                 root.setOrientation(LinearLayout.VERTICAL)
                 root.setBackground(make_sheet_bg(colors["bg"]))
-                root.setPadding(dp(16), dp(12), dp(16), dp(20))
+                root.setPadding(dp(16), dp(12), dp(16), dp(12))
 
                 handle = View(activity)
                 handle.setBackground(make_round_bg(colors["subtext"], 2))
@@ -2356,11 +2430,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 hlp.bottomMargin = dp(10)
                 root.addView(handle, hlp)
 
+                footer_host = FrameLayout(activity)
+                footer_host.setVisibility(View.GONE)
+
                 root.addView(
                     self._build_workbench_content(
-                        activity, colors, lambda: sheet.dismiss(), lambda: None, None, dialog_id, chat_id, chat_title, slug, initial_tab, prefill_query, False
+                        activity, colors, lambda: sheet.dismiss(), lambda: None, None, dialog_id, chat_id, chat_title, slug, initial_tab, prefill_query, False, footer_host, None
                     )
                 )
+                root.addView(footer_host)
                 scroll = ScrollView(activity)
                 scroll.addView(root)
                 sheet.setCustomView(scroll)
@@ -2384,13 +2462,14 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         chat_title: str,
         slug: str,
         prefill_query: str,
+        footer_host=None,
     ):
         box = LinearLayout(ctx)
         box.setOrientation(LinearLayout.VERTICAL)
 
         if chat_id == 0:
             tip = TextView(ctx)
-            tip.setText("请先进入任意频道或群组，再点击右下角圆钮使用「官方搜索条单」与「频道下载」。")
+            tip.setText("请先进入任意频道或群组，再点击向日葵图标使用「官方搜索条单」与「频道下载」。")
             tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
             tip.setTextColor(colors["subtext"])
             tip.setPadding(dp(6), dp(20), dp(6), dp(20))
@@ -2413,14 +2492,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         if prefill_query and not saved_state.get("query"):
             saved_state["query"] = prefill_query
 
-        # 1. Pure Official Search Section (decoupled from Download)
-        box.addView(self._make_section_label(ctx, colors, "🔍 纯官方索引搜索（直调 TG，不依赖 VPS）", top_dp=4, bottom_dp=4))
+        init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
+        state = {"media_type": init_mt, "count": 20, "cfg_open": False}
 
+        # 1. Search Bar + Official Link
         search_row = LinearLayout(ctx)
         search_row.setOrientation(LinearLayout.HORIZONTAL)
         search_row.setGravity(Gravity.CENTER_VERTICAL)
 
-        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 或关键词", saved_state.get("query") or "")
+        kw_input = self._make_edit_text(ctx, colors, "输入 #标签 或关键词搜索", saved_state.get("query") or "")
         kw_input.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
         search_row.addView(kw_input)
 
@@ -2430,13 +2510,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         search_btn.setTypeface(Typeface.DEFAULT_BOLD)
         search_btn.setTextColor(colors["accent_text"])
         search_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-        search_btn.setPadding(dp(12), dp(9), dp(12), dp(9))
+        search_btn.setPadding(dp(13), dp(9), dp(13), dp(9))
         sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         sblp.leftMargin = dp(6)
         search_row.addView(search_btn, sblp)
 
         official_btn = TextView(ctx)
-        official_btn.setText("官方页")
+        official_btn.setText("官方")
         official_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         official_btn.setTypeface(Typeface.DEFAULT_BOLD)
         official_btn.setTextColor(colors["text"])
@@ -2462,7 +2542,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 pill.setTypeface(Typeface.DEFAULT_BOLD)
                 pill.setTextColor(colors["gold_text"])
                 pill.setBackground(make_round_bg(colors["gold_bg"], 12, colors["gold_border"], 0.8))
-                pill.setPadding(dp(10), dp(4), dp(10), dp(4))
+                pill.setPadding(dp(9), dp(3.5), dp(9), dp(3.5))
                 lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.setMargins(0, 0, dp(6), 0)
                 pill.setLayoutParams(lp)
@@ -2471,35 +2551,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             qtlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             qtlp.topMargin = dp(6)
             box.addView(qtag_scroll, qtlp)
-
-        # Status & Dynamic Search Result Strip (m.message items + click-to-jump)
-        search_status = TextView(ctx)
-        search_status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-        search_status.setTextColor(colors["green_text"])
-        sslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        sslp.topMargin = dp(7)
-        box.addView(search_status, sslp)
-
-        quick_sel_scroll = HorizontalScrollView(ctx)
-        quick_sel_scroll.setHorizontalScrollBarEnabled(False)
-        quick_sel_row = LinearLayout(ctx)
-        quick_sel_row.setOrientation(LinearLayout.HORIZONTAL)
-        quick_sel_scroll.addView(quick_sel_row)
-        qslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        qslp.topMargin = dp(6)
-        box.addView(quick_sel_scroll, qslp)
-
-        results_box = LinearLayout(ctx)
-        results_box.setOrientation(LinearLayout.VERTICAL)
-        rblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        rblp.topMargin = dp(6)
-        box.addView(results_box, rblp)
-
-        # 2. Channel Config & Download Section (renamed CTA -> "开始下载")
-        init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
-
-        box.addView(self._make_section_label(ctx, colors, "📥 下载设置（本频道独立记忆 · 切换类型即时过滤条单）", top_dp=10, bottom_dp=4))
-        state = {"media_type": init_mt, "count": 20}
 
         def get_filtered_items() -> List[Dict[str, Any]]:
             raw_items = saved_state.get("items") or []
@@ -2515,13 +2566,44 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             refresh_count_pills()
             render_results()
 
-        box.addView(self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], on_media_type_change))
+        mt_row = self._build_pill_row(ctx, colors, MEDIA_OPTIONS, state["media_type"], on_media_type_change)
+        mt_lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        mt_lp.topMargin = dp(6)
+        box.addView(mt_row, mt_lp)
 
-        # Dynamic count input + pills (updated dynamically with official total_count!)
+        # 2. Collapsible Config Summary Bar (Folder / #Tags / Dedup / Count)
+        cfg_bar = LinearLayout(ctx)
+        cfg_bar.setOrientation(LinearLayout.HORIZONTAL)
+        cfg_bar.setGravity(Gravity.CENTER_VERTICAL)
+        cfg_bar.setBackground(make_round_bg(colors["card"], 10, colors["border"], 0.9))
+        cfg_bar.setPadding(dp(10), dp(7), dp(10), dp(7))
+        cblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        cblp.topMargin = dp(7)
+
+        cfg_summary_tv = TextView(ctx)
+        cfg_summary_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+        cfg_summary_tv.setTextColor(colors["text"])
+        cfg_summary_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+        cfg_bar.addView(cfg_summary_tv)
+
+        cfg_toggle_tv = TextView(ctx)
+        cfg_toggle_tv.setText("设置 ▾")
+        cfg_toggle_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+        cfg_toggle_tv.setTypeface(Typeface.DEFAULT_BOLD)
+        cfg_toggle_tv.setTextColor(colors["accent_deep"])
+        cfg_bar.addView(cfg_toggle_tv)
+        box.addView(cfg_bar, cblp)
+
+        cfg_panel = LinearLayout(ctx)
+        cfg_panel.setOrientation(LinearLayout.VERTICAL)
+        cfg_panel.setBackground(make_round_bg(colors["card"], 12, colors["border"], 0.9))
+        cfg_panel.setPadding(dp(10), dp(10), dp(10), dp(10))
+        cfg_panel.setVisibility(View.GONE)
+        cplp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        cplp.topMargin = dp(6)
+
         count_row_wrap = FrameLayout(ctx)
-        crlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        crlp.topMargin = dp(7)
-        box.addView(count_row_wrap, crlp)
+        cfg_panel.addView(count_row_wrap)
 
         count_input = self._make_edit_text(ctx, colors, "自定义前 N 条（留空或 0 = 全部）", "20")
         try:
@@ -2530,30 +2612,85 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             pass
         cilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         cilp.topMargin = dp(6)
-        box.addView(count_input, cilp)
+        cfg_panel.addView(count_input, cilp)
 
         picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(ctx, colors, init_folder, init_tags, [])
         plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         plp.topMargin = dp(6)
-        box.addView(picker_view, plp)
+        cfg_panel.addView(picker_view, plp)
 
         dedup_cb = CheckBox(ctx)
-        dedup_cb.setText(" 启用 SQLite 数据库查重（跳过已下载）")
+        dedup_cb.setText(" 启用 SQLite 查重（跳过已下载）")
         dedup_cb.setChecked(init_dedup)
-        dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        dedup_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         dedup_cb.setTextColor(colors["text"])
         dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        dlp.topMargin = dp(8)
-        dlp.bottomMargin = dp(10)
-        box.addView(dedup_cb, dlp)
+        dlp.topMargin = dp(6)
+        cfg_panel.addView(dedup_cb, dlp)
+        box.addView(cfg_panel, cplp)
+
+        def refresh_cfg_summary():
+            folder, tags = get_picker()
+            tag_str = " ".join(f"#{t}" for t in tags) if tags else "无标签"
+            d_str = "去重开" if dedup_cb.isChecked() else "去重关"
+            cfg_summary_tv.setText(f"📁 /tg/{folder}/  ·  {tag_str}  ·  {d_str}")
+
+        def toggle_cfg(_v):
+            state["cfg_open"] = not state["cfg_open"]
+            cfg_panel.setVisibility(View.VISIBLE if state["cfg_open"] else View.GONE)
+            cfg_toggle_tv.setText("收起 ▴" if state["cfg_open"] else "设置 ▾")
+            refresh_cfg_summary()
+
+        cfg_bar.setOnClickListener(OnClickListener(toggle_cfg))
+        dedup_cb.setOnClickListener(OnClickListener(lambda _v: refresh_cfg_summary()))
+        refresh_cfg_summary()
+
+        # 3. Main Visual Area: Search Status + Checklist Results
+        search_status = TextView(ctx)
+        search_status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+        search_status.setTextColor(colors["green_text"])
+        sslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        sslp.topMargin = dp(8)
+        box.addView(search_status, sslp)
+
+        quick_sel_scroll = HorizontalScrollView(ctx)
+        quick_sel_scroll.setHorizontalScrollBarEnabled(False)
+        quick_sel_row = LinearLayout(ctx)
+        quick_sel_row.setOrientation(LinearLayout.HORIZONTAL)
+        quick_sel_scroll.addView(quick_sel_row)
+        qslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        qslp.topMargin = dp(5)
+        box.addView(quick_sel_scroll, qslp)
+
+        results_box = LinearLayout(ctx)
+        results_box.setOrientation(LinearLayout.VERTICAL)
+        rblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        rblp.topMargin = dp(6)
+        box.addView(results_box, rblp)
+
+        # 4. Fixed Bottom Action Bar (or inline fallback)
+        footer_bar = LinearLayout(ctx)
+        footer_bar.setOrientation(LinearLayout.HORIZONTAL)
+        footer_bar.setGravity(Gravity.CENTER_VERTICAL)
+        footer_bar.setBackground(make_round_bg(colors["card"], 0, colors["border"], 0.8))
+        footer_bar.setPadding(dp(14), dp(9), dp(14), dp(10))
+
+        footer_info = TextView(ctx)
+        footer_info.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        footer_info.setTypeface(Typeface.DEFAULT_BOLD)
+        footer_info.setTextColor(colors["text"])
+        footer_info.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+        footer_bar.addView(footer_info)
 
         cta = TextView(ctx)
+        cta.setText("开始下载")
         cta.setGravity(Gravity.CENTER)
-        cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
+        cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
         cta.setTypeface(Typeface.DEFAULT_BOLD)
         cta.setTextColor(colors["accent_text"])
-        cta.setBackground(make_round_bg(colors["accent"], 14, colors["accent_deep"], 0.8))
-        cta.setPadding(dp(14), dp(12), dp(14), dp(12))
+        cta.setBackground(make_round_bg(colors["accent"], 11, colors["accent_deep"], 0.8))
+        cta.setPadding(dp(18), dp(10), dp(18), dp(10))
+        footer_bar.addView(cta)
 
         def refresh_count_pills():
             count_row_wrap.removeAllViews()
@@ -2584,8 +2721,11 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             items = get_filtered_items()
             if saved_state.get("loaded") and items:
                 sel_cnt = len(saved_state["selected_ids"])
-                cta.setText(f"开始下载（已选 {sel_cnt} 条）" if sel_cnt > 0 else "开始下载（请勾选或填前 N 条）")
+                footer_info.setText(f"已选 {sel_cnt} / {len(items)} 条" if sel_cnt > 0 else f"共 {len(items)} 条 · 未勾选")
+                cta.setText("开始下载")
             else:
+                raw_cnt = str(count_input.getText().toString()).strip()
+                footer_info.setText(f"全频道归档（前 {raw_cnt} 条）" if raw_cnt and raw_cnt != "0" else "全频道归档（全部）")
                 cta.setText("开始下载")
 
         def build_quick_sel_bar():
@@ -2803,11 +2943,16 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 self._submit_full_channel_download(chat_id, target_cnt, clean_folder, clean_tags, state["media_type"], dedup_val)
 
         cta.setOnClickListener(OnClickListener(on_download_click))
-        box.addView(cta)
+        if footer_host is not None:
+            footer_host.removeAllViews()
+            footer_host.addView(footer_bar)
+            footer_host.setVisibility(View.VISIBLE)
+        else:
+            box.addView(footer_bar)
 
         refresh_count_pills()
         render_results()
-        self._sync_libraries_async(lambda changed: refresh_picker() if changed else None)
+        self._sync_libraries_async(lambda changed: (refresh_picker(), refresh_cfg_summary()) if changed else None)
         return box
 
     # ==================== Tab 2: Live VPS Queue ====================
@@ -2931,8 +3076,42 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
                             act_row = LinearLayout(ctx)
                             act_row.setOrientation(LinearLayout.HORIZONTAL)
-                            act_row.setGravity(Gravity.RIGHT)
+                            act_row.setGravity(Gravity.CENTER_VERTICAL)
                             tid = str(t.get("id") or "")
+                            logs = t.get("logs") or []
+
+                            spacer = View(ctx)
+                            spacer.setLayoutParams(LinearLayout.LayoutParams(0, 1, 1.0))
+
+                            if logs:
+                                log_tv = TextView(ctx)
+                                log_tv.setText("\n".join(str(x) for x in logs[-6:]))
+                                log_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
+                                log_tv.setTextColor(colors["subtext"])
+                                log_tv.setBackground(make_round_bg(colors["bg"], 8, colors["border"], 0.6))
+                                log_tv.setPadding(dp(8), dp(6), dp(8), dp(6))
+                                log_tv.setVisibility(View.GONE)
+                                ltv_lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                                ltv_lp.topMargin = dp(6)
+
+                                log_btn = TextView(ctx)
+                                log_btn.setText("日志 ▾")
+                                log_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                                log_btn.setTextColor(colors["subtext"])
+                                log_btn.setPadding(dp(2), dp(4), dp(8), dp(2))
+
+                                def toggle_log(_v, lv=log_tv, lb=log_btn):
+                                    vis = lv.getVisibility() == View.VISIBLE
+                                    lv.setVisibility(View.GONE if vis else View.VISIBLE)
+                                    lb.setText("日志 ▾" if vis else "日志 ▴")
+
+                                log_btn.setOnClickListener(OnClickListener(toggle_log))
+                                act_row.addView(log_btn)
+                            else:
+                                log_tv = None
+                                ltv_lp = None
+
+                            act_row.addView(spacer)
                             if st in ("running", "pending"):
                                 cbtn = TextView(ctx)
                                 cbtn.setText("取消")
@@ -2951,8 +3130,10 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                                 rbtn.setPadding(dp(8), dp(4), dp(2), dp(2))
                                 rbtn.setOnClickListener(OnClickListener(lambda _v, i=tid: self._task_action("POST", f"/api/tasks/{i}/retry", load_tasks)))
                                 act_row.addView(rbtn)
-                            if act_row.getChildCount() > 0:
+                            if act_row.getChildCount() > 1:
                                 card.addView(act_row)
+                            if log_tv is not None:
+                                card.addView(log_tv, ltv_lp)
                             list_box.addView(card, clp)
 
                     run_on_ui_thread(render)
@@ -2983,89 +3164,75 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         box = LinearLayout(ctx)
         box.setOrientation(LinearLayout.VERTICAL)
 
-        summary = TextView(ctx)
-        summary.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-        summary.setTextColor(colors["subtext"])
-        box.addView(summary)
+        def make_group_card(title: str):
+            card = LinearLayout(ctx)
+            card.setOrientation(LinearLayout.VERTICAL)
+            card.setBackground(make_round_bg(colors["card"], 12, colors["border"], 0.9))
+            card.setPadding(dp(12), dp(10), dp(12), dp(10))
+            glp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            glp.bottomMargin = dp(10)
+            hdr = TextView(ctx)
+            hdr.setText(title)
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+            hdr.setTypeface(Typeface.DEFAULT_BOLD)
+            hdr.setTextColor(colors["text"])
+            hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            hlp.bottomMargin = dp(8)
+            card.addView(hdr, hlp)
+            box.addView(card, glp)
+            return card
 
-        def update_summary():
-            presets_cnt = len(self._load_channel_presets())
-            summary.setText(
-                f"本地缓存：{len(self._get_cached_folders())} 个文件夹 · {len(self._get_cached_tags())} 个 #标签 · 已记住 {presets_cnt} 个频道配置\n"
-                f"最近使用：目录「{self._get_last_folder()}」 · 标签 {', '.join('#' + t for t in self._get_last_tags()) or '无'}"
-            )
-
-        update_summary()
-
-        box.addView(self._make_section_label(ctx, colors, "服务连接", top_dp=10, bottom_dp=4))
+        # Group 1: 服务连接
+        conn_card = make_group_card(f"服务连接（{self.last_route_label}）")
         p_input = self._make_edit_text(ctx, colors, "首选地址（内网）", str(self.get_setting("primary_url", "")))
-        box.addView(p_input)
+        conn_card.addView(p_input)
 
         f_input = self._make_edit_text(ctx, colors, "备用地址（公网）", str(self.get_setting("fallback_url", "")))
         filp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         filp.topMargin = dp(6)
-        box.addView(f_input, filp)
+        conn_card.addView(f_input, filp)
 
         t_input = self._make_edit_text(ctx, colors, "访问密钥 (API_TOKEN)", str(self.get_setting("api_token", "")))
         tilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         tilp.topMargin = dp(6)
-        box.addView(t_input, tilp)
-
-        save_cfg_btn = TextView(ctx)
-        save_cfg_btn.setText("保存配置（防更新重置）")
-        save_cfg_btn.setGravity(Gravity.CENTER)
-        save_cfg_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-        save_cfg_btn.setTypeface(Typeface.DEFAULT_BOLD)
-        save_cfg_btn.setTextColor(colors["accent_text"])
-        save_cfg_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-        save_cfg_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
-        scblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        scblp.topMargin = dp(8)
-        scblp.bottomMargin = dp(6)
-
-        def on_save_cfg(_v):
-            self.set_setting("primary_url", str(p_input.getText().toString()).strip())
-            self.set_setting("fallback_url", str(f_input.getText().toString()).strip())
-            self.set_setting("api_token", str(t_input.getText().toString()).strip())
-            self._backup_settings_to_disk()
-            self._toast_success("已保存并固化到私有备份文件，后续更新不再重置")
-
-        save_cfg_btn.setOnClickListener(OnClickListener(on_save_cfg))
-        box.addView(save_cfg_btn, scblp)
+        conn_card.addView(t_input, tilp)
 
         btn_row = LinearLayout(ctx)
         btn_row.setOrientation(LinearLayout.HORIZONTAL)
         brlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        brlp.topMargin = dp(6)
-        brlp.bottomMargin = dp(12)
+        brlp.topMargin = dp(8)
 
-        sync_btn = TextView(ctx)
-        sync_btn.setText("同步云端库")
-        sync_btn.setGravity(Gravity.CENTER)
-        sync_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-        sync_btn.setTypeface(Typeface.DEFAULT_BOLD)
-        sync_btn.setTextColor(colors["text"])
-        sync_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
-        sync_btn.setPadding(dp(10), dp(10), dp(10), dp(10))
-        sblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
-        sblp.rightMargin = dp(6)
-        btn_row.addView(sync_btn, sblp)
+        save_cfg_btn = TextView(ctx)
+        save_cfg_btn.setText("保存配置")
+        save_cfg_btn.setGravity(Gravity.CENTER)
+        save_cfg_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        save_cfg_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        save_cfg_btn.setTextColor(colors["accent_text"])
+        save_cfg_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
+        save_cfg_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
+        scblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+        scblp.rightMargin = dp(6)
+        btn_row.addView(save_cfg_btn, scblp)
 
         ping_btn = TextView(ctx)
         ping_btn.setText("测试连通")
         ping_btn.setGravity(Gravity.CENTER)
         ping_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         ping_btn.setTypeface(Typeface.DEFAULT_BOLD)
-        ping_btn.setTextColor(colors["accent_text"])
-        ping_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-        ping_btn.setPadding(dp(10), dp(10), dp(10), dp(10))
+        ping_btn.setTextColor(colors["text"])
+        ping_btn.setBackground(make_round_bg(colors["bg"], 10, colors["border"], 1.0))
+        ping_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
         pblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
         pblp.leftMargin = dp(6)
         btn_row.addView(ping_btn, pblp)
-        box.addView(btn_row, brlp)
+        conn_card.addView(btn_row, brlp)
 
-        def on_sync(_v):
-            self._sync_libraries_async(lambda _c: (update_summary(), self._toast_success("已与 VPS 完成双向同步")))
+        def on_save_cfg(_v):
+            self.set_setting("primary_url", str(p_input.getText().toString()).strip())
+            self.set_setting("fallback_url", str(f_input.getText().toString()).strip())
+            self.set_setting("api_token", str(t_input.getText().toString()).strip())
+            self._backup_settings_to_disk()
+            self._toast_success("已保存并固化到本地备份，更新插件不重置")
 
         def on_ping(_v):
             def worker():
@@ -3079,37 +3246,62 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
             run_on_queue(worker)
 
-        sync_btn.setOnClickListener(OnClickListener(on_sync))
+        save_cfg_btn.setOnClickListener(OnClickListener(on_save_cfg))
         ping_btn.setOnClickListener(OnClickListener(on_ping))
 
+        # Group 2: 存储与云端同步
+        sync_card = make_group_card("存储与云端同步")
+        summary = TextView(ctx)
+        summary.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+        summary.setTextColor(colors["subtext"])
+        sync_card.addView(summary)
+
+        def update_summary():
+            presets_cnt = len(self._load_channel_presets())
+            summary.setText(
+                f"文件夹 {len(self._get_cached_folders())} 个 · #标签 {len(self._get_cached_tags())} 个 · 频道记忆 {presets_cnt} 个\n"
+                f"最近使用：/tg/{self._get_last_folder()}/ · {', '.join('#' + t for t in self._get_last_tags()) or '无标签'}"
+            )
+
+        update_summary()
+
+        sync_btn = TextView(ctx)
+        sync_btn.setText("立即同步云端标签与预设")
+        sync_btn.setGravity(Gravity.CENTER)
+        sync_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        sync_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        sync_btn.setTextColor(colors["text"])
+        sync_btn.setBackground(make_round_bg(colors["bg"], 10, colors["border"], 1.0))
+        sync_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
+        sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        sblp.topMargin = dp(8)
+        sync_btn.setOnClickListener(OnClickListener(lambda _v: self._sync_libraries_async(lambda _c: (update_summary(), self._toast_success("已与 VPS 完成双向同步")))))
+        sync_card.addView(sync_btn, sblp)
+
+        # Group 3: 界面与行为
+        ui_card = make_group_card("界面与入口")
         fab_cb = CheckBox(ctx)
-        fab_cb.setText(" 显示右下角 42dp 原生圆钮（重进频道生效）")
+        fab_cb.setText(" 显示右下角可拖动悬浮向日葵")
         fab_cb.setChecked(bool(self.get_setting("show_fab", True)))
-        fab_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        fab_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         fab_cb.setTextColor(colors["text"])
         fab_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("show_fab", bool(fab_cb.isChecked()))))
-        box.addView(fab_cb)
+        ui_card.addView(fab_cb)
 
         hdr_cb = CheckBox(ctx)
-        hdr_cb.setText(" 显示顶部栏原生下载图标（重进频道生效）")
+        hdr_cb.setText(" 显示右上角彩色向日葵图标")
         hdr_cb.setChecked(bool(self.get_setting("show_header_btn", True)))
-        hdr_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        hdr_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         hdr_cb.setTextColor(colors["text"])
         hdr_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("show_header_btn", bool(hdr_cb.isChecked()))))
-        box.addView(hdr_cb)
+        ui_card.addView(hdr_cb)
 
         rem_cb = CheckBox(ctx)
         rem_cb.setText(" 自动记住各频道文件夹与 #标签")
         rem_cb.setChecked(bool(self.get_setting("remember_last", True)))
-        rem_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+        rem_cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
         rem_cb.setTextColor(colors["text"])
         rem_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("remember_last", bool(rem_cb.isChecked()))))
-        box.addView(rem_cb)
-
-        tip = TextView(ctx)
-        tip.setText("\n🔒 防重置保护已开启：配置会自动备份到应用私有目录，后续更新插件自动无感恢复。")
-        tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-        tip.setTextColor(colors["green_text"])
-        box.addView(tip)
+        ui_card.addView(rem_cb)
 
         return box

@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v4.1.0 自动展开混合相册媒体组（grouped_id），支持按「仅视频/仅图片」秒滤条单，图+视频混发再也不会漏掉视频。",
+      "description": "v4.2.0 原 caption 命名、顶栏彩色向日葵、可拖动悬浮球、精简工作台布局。",
       "author": "Aoki222",
-      "version": "4.1.0",
+      "version": "4.2.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "588ae0e79053be28b9fd78c255333adaaf4a2a52036dceb8137a71869af876b5",
-      "size": 136268,
-      "updated_at": "2026-12-12T12:40:52Z"
+      "sha256": "8ad043678a0f94809a95a0cfcd7b5b14d0d52147a8aaa6112578df6a68879266",
+      "size": 146368,
+      "updated_at": "2026-12-13T12:26:44Z"
     }
   ]
 }
