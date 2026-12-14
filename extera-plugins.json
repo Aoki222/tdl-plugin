@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v4.2.1 修复悬浮球拖动误触，新增正序/反序下载切换（界面保持最新优先）。",
+      "description": "v4.2.2 新增「无标签」一键取消、选中/未选中视觉区分，实时联动摘要栏。",
       "author": "Aoki222",
-      "version": "4.2.1",
+      "version": "4.2.2",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "ce4e069162a579983a55862fa6caba12cc8aad8077f5941cbfbe1063f00608f9",
-      "size": 148719,
-      "updated_at": "2026-12-14T02:10:09Z"
+      "sha256": "6ef4444b19078597f6d73011f5c0742b5f73c3f3862ddb7fd63eea1414e9d78a",
+      "size": 149614,
+      "updated_at": "2026-12-14T02:44:34Z"
     }
   ]
 }

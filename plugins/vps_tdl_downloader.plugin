@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.2.1"
+__version__ = "4.2.2"
 __min_version__ = "11.12.0"
 
 import json
@@ -1810,7 +1810,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         refresh(selected_val)
         return scroll
 
-    def _build_folder_and_tag_picker(self, ctx, colors, init_folder: str, init_tags: List[str], suggested_msg_tags: List[str]):
+    def _build_folder_and_tag_picker(self, ctx, colors, init_folder: str, init_tags: List[str], suggested_msg_tags: List[str], on_change=None):
         container = LinearLayout(ctx)
         container.setOrientation(LinearLayout.VERTICAL)
 
@@ -1914,8 +1914,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             eff_tags = get_effective_tags()
             f = sanitize_folder_name(str(folder_input.getText().toString()))
             state["folder"] = f
-            prev_caption.setText((" ".join(f"#{t}" for t in eff_tags) + f" · {f}") if eff_tags else f"归档目录：/{f}/")
+            prev_caption.setText((" ".join(f"#{t}" for t in eff_tags) + f" · {f}") if eff_tags else f"无标签 · 归档目录：/{f}/")
             prev_topic.setText(f"自动归入话题「{f}」")
+            if on_change is not None:
+                try:
+                    on_change()
+                except Exception:
+                    pass
 
         def render_folders():
             folder_row.removeAllViews()
@@ -1949,15 +1954,23 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             tag_row.removeAllViews()
             msg_set = {t.lower() for t in suggested_msg_tags}
             all_tags = merge_unique(suggested_msg_tags, merge_unique(state["selected_tags"], self._get_cached_tags()))
-            if not all_tags:
-                empty_tv = TextView(ctx)
-                empty_tv.setText("暂无常用标签，可在下方输入添加")
-                empty_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                empty_tv.setTextColor(colors["subtext"])
-                tag_row.addView(empty_tv)
-                return
-
             sel_set = {t.lower() for t in state["selected_tags"]}
+
+            # Dedicated "无标签" pill at the front so user can always 1-tap cancel all tags
+            none_tv = TextView(ctx)
+            none_active = len(sel_set) == 0 and not str(tag_input.getText().toString()).strip()
+            none_tv.setText("无标签 ✓" if none_active else "无标签")
+            none_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+            none_tv.setTypeface(Typeface.DEFAULT_BOLD)
+            none_tv.setPadding(dp(11), dp(6), dp(11), dp(6))
+            none_tv.setBackground(make_round_bg(colors["accent"] if none_active else colors["card"], 14, colors["accent_deep"] if none_active else colors["border"], 0.8))
+            none_tv.setTextColor(colors["accent_text"] if none_active else colors["subtext"])
+            nlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            nlp.setMargins(0, 0, dp(7), 0)
+            none_tv.setLayoutParams(nlp)
+            none_tv.setOnClickListener(OnClickListener(lambda _v: (state.__setitem__("selected_tags", []), tag_input.setText(""), render_tags(), update_preview())))
+            tag_row.addView(none_tv)
+
             for t in all_tags:
                 tv = TextView(ctx)
                 active = t.lower() in sel_set
@@ -1970,12 +1983,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 if active:
                     tv.setBackground(make_round_bg(colors["accent"], 14, colors["accent_deep"], 0.8))
                     tv.setTextColor(colors["accent_text"])
-                elif is_msg:
-                    tv.setBackground(make_round_bg(colors["gold_bg"], 14, colors["gold_border"], 1))
-                    tv.setTextColor(colors["gold_text"])
                 else:
                     tv.setBackground(make_round_bg(colors["card"], 14, colors["border"], 0.8))
-                    tv.setTextColor(colors["text"])
+                    tv.setTextColor(colors["gold_text"] if is_msg else colors["text"])
                 lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.setMargins(0, 0, dp(7), 0)
                 tv.setLayoutParams(lp)
@@ -2648,7 +2658,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         cilp.topMargin = dp(6)
         cfg_panel.addView(count_input, cilp)
 
-        picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(ctx, colors, init_folder, init_tags, [])
+        picker_view, get_picker, refresh_picker = self._build_folder_and_tag_picker(
+            ctx, colors, init_folder, init_tags, [], lambda: refresh_cfg_summary()
+        )
         plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         plp.topMargin = dp(6)
         cfg_panel.addView(picker_view, plp)
