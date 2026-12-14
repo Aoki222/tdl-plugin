@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.2.0"
+__version__ = "4.2.1"
 __min_version__ = "11.12.0"
 
 import json
@@ -65,6 +65,11 @@ COUNT_OPTIONS = [
     (50, "50 条"),
     (100, "100 条"),
     (0, "全部"),
+]
+
+ORDER_OPTIONS = [
+    ("desc", "从新到旧"),
+    ("asc", "从旧到新"),
 ]
 
 
@@ -743,7 +748,15 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         )
         return fallback_folder, [], default_mt, default_dedup, False
 
-    def _record_channel_preset(self, chat_id: int, chat_title: str, folder: str, tags: List[str], media_type: str, dedup: bool):
+    def _get_channel_order(self, chat_id: int) -> str:
+        if chat_id and bool(self.get_setting("remember_last", True)):
+            presets = self._load_channel_presets()
+            p = presets.get(str(chat_id))
+            if isinstance(p, dict) and p.get("order") in ("asc", "desc"):
+                return str(p.get("order"))
+        return "desc"
+
+    def _record_channel_preset(self, chat_id: int, chat_title: str, folder: str, tags: List[str], media_type: str, dedup: bool, order: str = "desc"):
         clean_folder = sanitize_folder_name(folder)
         clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
         self._record_local_usage(clean_folder, clean_tags)
@@ -756,6 +769,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             "tags": clean_tags,
             "media_type": media_type or "video",
             "dedup": bool(dedup),
+            "order": order if order in ("asc", "desc") else "desc",
             "updated_at": int(time.time()),
         }
         presets = self._load_channel_presets()
@@ -1396,8 +1410,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 except Exception:
                     pass
 
-                drag = {"x0": 0.0, "y0": 0.0, "tx0": 0.0, "ty0": 0.0, "moved": False}
-                slop = float(dp(6))
+                drag = {"x0": 0.0, "y0": 0.0, "tx0": 0.0, "ty0": 0.0, "down_ts": 0.0, "moved": False}
+                slop = float(dp(8))
 
                 def on_fab_touch(_v, ev):
                     act = ev.getActionMasked()
@@ -1406,13 +1420,22 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                         drag["y0"] = float(ev.getRawY())
                         drag["tx0"] = float(wrap.getTranslationX())
                         drag["ty0"] = float(wrap.getTranslationY())
+                        drag["down_ts"] = time.time()
                         drag["moved"] = False
-                        return False
+                        try:
+                            btn_frame.animate().scaleX(0.92).scaleY(0.92).setDuration(80).start()
+                        except Exception:
+                            pass
+                        return True
                     if act == MotionEvent.ACTION_MOVE:
                         dx = float(ev.getRawX()) - drag["x0"]
                         dy = float(ev.getRawY()) - drag["y0"]
                         if not drag["moved"] and (dx * dx + dy * dy) > (slop * slop):
                             drag["moved"] = True
+                            try:
+                                btn_frame.animate().scaleX(1.0).scaleY(1.0).setDuration(80).start()
+                            except Exception:
+                                pass
                         if drag["moved"]:
                             rw = max(dp(120), int(root_view.getWidth()))
                             rh = max(dp(200), int(root_view.getHeight()))
@@ -1424,9 +1447,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             nty = max(min_ty, min(max_ty, drag["ty0"] + dy))
                             wrap.setTranslationX(ntx)
                             wrap.setTranslationY(nty)
-                            return True
-                        return False
-                    if act in (MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL):
+                        return True
+                    if act == MotionEvent.ACTION_UP:
+                        try:
+                            btn_frame.animate().scaleX(1.0).scaleY(1.0).setDuration(80).start()
+                        except Exception:
+                            pass
                         if drag["moved"]:
                             cur_tx = float(wrap.getTranslationX())
                             cur_ty = float(wrap.getTranslationY())
@@ -1440,13 +1466,19 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                             self.set_setting("fab_tx", float(snap_tx))
                             self.set_setting("fab_ty", float(cur_ty))
                             self._backup_settings_to_disk()
-                            return True
-                        return False
+                        else:
+                            is_long = (time.time() - drag["down_ts"]) >= 0.45
+                            self._handle_chat_entry_tap(chat_activity, is_long)
+                        return True
+                    if act == MotionEvent.ACTION_CANCEL:
+                        try:
+                            btn_frame.animate().scaleX(1.0).scaleY(1.0).setDuration(80).start()
+                        except Exception:
+                            pass
+                        return True
                     return False
 
                 btn_frame.setOnTouchListener(SimpleTouchListener(on_fab_touch))
-                btn_frame.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
-                btn_frame.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
 
                 root_view.addView(wrap, lp)
                 self._fab_entries.append((wrap, dot))
@@ -1677,7 +1709,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_queue(worker)
 
-    def _submit_full_channel_download(self, chat_id: int, count: int, folder: str, tags: List[str], media_type: str, dedup: bool):
+    def _submit_full_channel_download(self, chat_id: int, count: int, folder: str, tags: List[str], media_type: str, dedup: bool, order: str = "desc"):
         self._toast_info("⏳ 正在提交全频道下载任务到 VPS...")
         payload = {
             "chat_id": chat_id,
@@ -1687,6 +1719,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             "tags": tags,
             "media_type": media_type,
             "dedup": dedup,
+            "order": order,
             "group": bool(self.get_setting("default_group", True)),
             "threads": self._get_threads(),
         }
@@ -2493,7 +2526,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             saved_state["query"] = prefill_query
 
         init_folder, init_tags, init_mt, init_dedup, has_preset = self._get_channel_preset(chat_id, chat_title)
-        state = {"media_type": init_mt, "count": 20, "cfg_open": False}
+        init_order = self._get_channel_order(chat_id)
+        state = {"media_type": init_mt, "count": 20, "cfg_open": False, "order": init_order}
 
         # 1. Search Bar + Official Link
         search_row = LinearLayout(ctx)
@@ -2627,13 +2661,29 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         dlp.topMargin = dp(6)
         cfg_panel.addView(dedup_cb, dlp)
+
+        order_lbl = TextView(ctx)
+        order_lbl.setText("下载顺序（界面展示保持从新到旧）：")
+        order_lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+        order_lbl.setTextColor(colors["subtext"])
+        olp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        olp.topMargin = dp(6)
+        olp.bottomMargin = dp(4)
+        cfg_panel.addView(order_lbl, olp)
+
+        def on_order_change(v: str):
+            state["order"] = v
+            refresh_cfg_summary()
+
+        cfg_panel.addView(self._build_pill_row(ctx, colors, ORDER_OPTIONS, state["order"], on_order_change))
         box.addView(cfg_panel, cplp)
 
         def refresh_cfg_summary():
             folder, tags = get_picker()
             tag_str = " ".join(f"#{t}" for t in tags) if tags else "无标签"
             d_str = "去重开" if dedup_cb.isChecked() else "去重关"
-            cfg_summary_tv.setText(f"📁 /tg/{folder}/  ·  {tag_str}  ·  {d_str}")
+            o_str = "旧→新" if state["order"] == "asc" else "新→旧"
+            cfg_summary_tv.setText(f"📁 /tg/{folder}/ · {tag_str} · {o_str} · {d_str}")
 
         def toggle_cfg(_v):
             state["cfg_open"] = not state["cfg_open"]
@@ -2919,7 +2969,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         def on_download_click(_v):
             folder, tags = get_picker()
             dedup_val = bool(dedup_cb.isChecked())
-            self._record_channel_preset(chat_id, chat_title, folder, tags, state["media_type"], dedup_val)
+            order_val = state["order"]
+            self._record_channel_preset(chat_id, chat_title, folder, tags, state["media_type"], dedup_val, order_val)
 
             raw_cnt = str(count_input.getText().toString()).strip()
             try:
@@ -2933,6 +2984,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 if not picked:
                     # If user cleared checkboxes, check if they specified top N count
                     picked = items if target_cnt == 0 else items[:target_cnt]
+                if order_val == "asc":
+                    picked = list(reversed(picked))
                 q_lbl = saved_state.get("query") or chat_title
                 close_fn()
                 self._submit_items(picked, folder, tags, state["media_type"], dedup_val, title=f"[{folder}] {q_lbl} ({len(picked)} 条)")
@@ -2940,7 +2993,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 clean_folder = sanitize_folder_name(folder)
                 clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)]
                 close_fn()
-                self._submit_full_channel_download(chat_id, target_cnt, clean_folder, clean_tags, state["media_type"], dedup_val)
+                self._submit_full_channel_download(chat_id, target_cnt, clean_folder, clean_tags, state["media_type"], dedup_val, order_val)
 
         cta.setOnClickListener(OnClickListener(on_download_click))
         if footer_host is not None:
