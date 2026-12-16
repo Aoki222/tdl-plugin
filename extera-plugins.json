@@ -20,6 +20,22 @@
       "sha256": "d4526e96a39901e3a50d54ec43ee24e84671af3fb5b5e1971219163bdf278e28",
       "size": 154325,
       "updated_at": "2026-12-16T12:29:53Z"
+    },
+    {
+      "id": "topic_folders",
+      "name": "拾光话题夹",
+      "description": "群组话题（Forum Topics）本地无限置顶、自定义文件夹分类、关键词自动归类与秒搜跳转（对标官方 Chat Folders）。",
+      "author": "Aoki222",
+      "version": "1.0.0",
+      "app_version": ">=11.12.0",
+      "category": [
+        "tools",
+        "chats"
+      ],
+      "file": "plugins/topic_folders.plugin",
+      "sha256": "a845027087cba73fa01a326b75807c037557585797ba70dd367a083cd3c983b0",
+      "size": 60636,
+      "updated_at": "2026-12-16T13:03:53Z"
     }
   ]
 }
