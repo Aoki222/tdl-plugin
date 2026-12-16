@@ -2,7 +2,7 @@ __id__ = "topic_folders"
 __name__ = "拾光话题夹"
 __description__ = "v2.0.0 旗舰视觉重构：支持 Telegram 原生顶栏（方案 A）与左侧垂直导轨（方案 D）一键切换，零 Emoji、自绘矢量图标、无限本地置顶、关键词自动归类与预览自动返回草稿。"
 __author__ = "Aoki222"
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 __min_version__ = "11.12.0"
 
 import hashlib
@@ -41,7 +41,7 @@ from android.graphics.drawable import GradientDrawable
 from android.os import Bundle
 from android.text import TextUtils, TextWatcher
 from android.util import TypedValue
-from android.view import Gravity, View
+from android.view import Gravity, MotionEvent, View
 from android.widget import (
     CheckBox,
     EditText,
@@ -283,7 +283,7 @@ def format_short_time(ts: int) -> str:
 def configure_fullscreen_sheet(sheet):
     for fn_name, arg in (
         ("setAllowNestedScroll", True),
-        ("setApplyTopPadding", False),
+        ("setApplyTopPadding", True),
         ("setApplyBottomPadding", False),
         ("setCanDismissWithSwipe", False),
     ):
@@ -293,6 +293,48 @@ def configure_fullscreen_sheet(sheet):
                 fn(arg)
         except Exception:
             pass
+
+
+def compute_safe_sheet_bounds(activity) -> Tuple[int, int, int]:
+    """Compute (screen_h, min_h, max_h) that strictly clears the system status bar."""
+    dm = activity.getResources().getDisplayMetrics()
+    screen_h = max(dp(480), int(dm.heightPixels))
+    status_h = 0
+    try:
+        status_h = int(getattr(AndroidUtilities, "statusBarHeight", 0) or 0)
+    except Exception:
+        status_h = 0
+    if status_h <= 0:
+        try:
+            res = activity.getResources()
+            rid = res.getIdentifier("status_bar_height", "dimen", "android")
+            if rid > 0:
+                status_h = int(res.getDimensionPixelSize(rid))
+        except Exception:
+            status_h = 0
+    nav_h = 0
+    try:
+        nav_h = int(getattr(AndroidUtilities, "navigationBarHeight", 0) or 0)
+    except Exception:
+        nav_h = 0
+    status_h = max(dp(38), status_h)
+    max_h = max(dp(360), screen_h - status_h - max(0, nav_h) - dp(16))
+    min_h = max(dp(260), int(screen_h * 0.36))
+    if min_h > max_h:
+        min_h = max_h
+    return screen_h, min_h, max_h
+
+
+class SimpleTouchListener(dynamic_proxy(View.OnTouchListener)):
+    def __init__(self, on_touch):
+        super().__init__()
+        self._on_touch = on_touch
+
+    def onTouch(self, view, event):
+        try:
+            return bool(self._on_touch(view, event))
+        except Exception:
+            return False
 
 
 class SimpleTextWatcher(dynamic_proxy(TextWatcher)):
@@ -1032,12 +1074,82 @@ class TopicFoldersPlugin(BasePlugin):
                 sheet = BottomSheet(activity, True)
                 configure_fullscreen_sheet(sheet)
 
-                dm = activity.getResources().getDisplayMetrics()
-                panel_h = int(dm.heightPixels * 0.94)
+                screen_h, min_h, max_h = compute_safe_sheet_bounds(activity)
+                try:
+                    saved_pct = int(self.get_setting("sheet_height_pct", 84) or 84)
+                except Exception:
+                    saved_pct = 84
+                panel_h = max(min_h, min(max_h, int(screen_h * saved_pct / 100.0)))
 
-                shell = FrameLayout(activity)
+                shell = LinearLayout(activity)
+                shell.setOrientation(LinearLayout.VERTICAL)
                 shell.setBackground(make_sheet_bg(pal["bg"]))
                 shell.setLayoutParams(FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, panel_h))
+
+                def apply_sheet_height(new_h: int, persist: bool = False):
+                    clamped = max(min_h, min(max_h, int(new_h)))
+                    lp_now = shell.getLayoutParams()
+                    if lp_now is not None:
+                        lp_now.height = clamped
+                        shell.setLayoutParams(lp_now)
+                        shell.requestLayout()
+                    if persist:
+                        try:
+                            pct = max(36, min(95, int(round(clamped * 100.0 / float(screen_h)))))
+                            self.set_setting("sheet_height_pct", pct)
+                        except Exception:
+                            pass
+
+                # Top Drag Handle Bar: smooth vertical resize + tap to toggle half/full
+                handle_bar = FrameLayout(activity)
+                handle_bar.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+                pill = View(activity)
+                pill.setBackground(make_round_bg(pal["border"], 3))
+                plp = FrameLayout.LayoutParams(dp(40), dp(4))
+                plp.gravity = Gravity.CENTER
+                handle_bar.addView(pill, plp)
+
+                drag = {"y0": 0.0, "h0": panel_h, "moved": False}
+                slop = float(dp(6))
+
+                def on_handle_touch(_v, ev):
+                    act = ev.getActionMasked()
+                    if act == MotionEvent.ACTION_DOWN:
+                        drag["y0"] = float(ev.getRawY())
+                        lp_cur = shell.getLayoutParams()
+                        drag["h0"] = int(lp_cur.height) if lp_cur is not None else panel_h
+                        drag["moved"] = False
+                        pill.setBackground(make_round_bg(pal["accent"], 3))
+                        return True
+                    if act == MotionEvent.ACTION_MOVE:
+                        dy = drag["y0"] - float(ev.getRawY())
+                        if abs(dy) > slop:
+                            drag["moved"] = True
+                        if drag["moved"]:
+                            apply_sheet_height(int(drag["h0"] + dy), persist=False)
+                        return True
+                    if act in (MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL):
+                        pill.setBackground(make_round_bg(pal["border"], 3))
+                        if drag["moved"]:
+                            lp_cur = shell.getLayoutParams()
+                            if lp_cur is not None:
+                                apply_sheet_height(int(lp_cur.height), persist=True)
+                        elif act == MotionEvent.ACTION_UP:
+                            # Single tap on handle toggles between half-screen (56%) and full safe height
+                            lp_cur = shell.getLayoutParams()
+                            cur_now = int(lp_cur.height) if lp_cur is not None else panel_h
+                            half_h = max(min_h, int(screen_h * 0.56))
+                            target = half_h if cur_now > int((half_h + max_h) * 0.5) else max_h
+                            apply_sheet_height(target, persist=True)
+                        return True
+                    return False
+
+                handle_bar.setOnTouchListener(SimpleTouchListener(on_handle_touch))
+                shell.addView(handle_bar)
+
+                content_host = FrameLayout(activity)
+                content_host.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0))
+                shell.addView(content_host)
 
                 state = {
                     "layout": self._get_layout_mode(),  # "tabs" (Plan A) | "rail" (Plan D)
@@ -1099,6 +1211,37 @@ class TopicFoldersPlugin(BasePlugin):
                         "随时在两种布局之间自由切换",
                         lambda: (state.__setitem__("layout", self._toggle_layout_mode()), rebuild_shell()),
                     )
+                    # Quick Height Presets
+                    h_row = LinearLayout(activity)
+                    h_row.setOrientation(LinearLayout.HORIZONTAL)
+                    h_row.setGravity(Gravity.CENTER_VERTICAL)
+                    h_row.setPadding(dp(12), dp(10), dp(12), dp(10))
+                    h_lbl = TextView(activity)
+                    h_lbl.setText("界面屏幕占比")
+                    h_lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5)
+                    h_lbl.setTypeface(Typeface.DEFAULT_BOLD)
+                    h_lbl.setTextColor(pal["text"])
+                    h_lbl.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    h_row.addView(h_lbl)
+                    for p_lbl, p_pct in (("半屏", 55), ("舒适", 74), ("大屏", 92)):
+                        pb = TextView(activity)
+                        pb.setText(p_lbl)
+                        pb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                        pb.setTypeface(Typeface.DEFAULT_BOLD)
+                        pb.setTextColor(pal["accent"])
+                        pb.setBackground(make_round_bg(pal["accent_soft"], 8))
+                        pb.setPadding(dp(10), dp(5), dp(10), dp(5))
+                        p_lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                        p_lp.leftMargin = dp(6)
+                        pb.setOnClickListener(
+                            OnClickListener(
+                                lambda _v, pct=p_pct: (ms.dismiss(), apply_sheet_height(int(screen_h * pct / 100.0), persist=True))
+                            )
+                        )
+                        h_row.addView(pb, p_lp)
+                    box.addView(h_row)
+                    box.addView(self._make_hairline(activity, pal))
+
                     add_item(
                         "刷新话题列表",
                         "从客户端内存重新同步最新话题与未读数",
@@ -1394,7 +1537,7 @@ class TopicFoldersPlugin(BasePlugin):
                     top = LinearLayout(activity)
                     top.setOrientation(LinearLayout.HORIZONTAL)
                     top.setGravity(Gravity.CENTER_VERTICAL)
-                    top.setPadding(dp(16), dp(12), dp(8), dp(6))
+                    top.setPadding(dp(16), dp(2), dp(8), dp(6))
 
                     title_tv = TextView(activity)
                     title_tv.setText(str(cfg.get("title") or chat_title or "话题夹"))
@@ -1710,7 +1853,7 @@ class TopicFoldersPlugin(BasePlugin):
                     r_hdr = LinearLayout(activity)
                     r_hdr.setOrientation(LinearLayout.HORIZONTAL)
                     r_hdr.setGravity(Gravity.CENTER_VERTICAL)
-                    r_hdr.setPadding(dp(12), dp(12), dp(6), dp(6))
+                    r_hdr.setPadding(dp(12), dp(2), dp(6), dp(6))
 
                     r_tbox = LinearLayout(activity)
                     r_tbox.setOrientation(LinearLayout.VERTICAL)
@@ -1802,9 +1945,9 @@ class TopicFoldersPlugin(BasePlugin):
                     return outer
 
                 def rebuild_shell():
-                    shell.removeAllViews()
+                    content_host.removeAllViews()
                     view = build_plan_d() if state["layout"] == "rail" else build_plan_a()
-                    shell.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    content_host.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
                 rebuild_shell()
                 sheet.setCustomView(shell)
@@ -1934,8 +2077,8 @@ class TopicFoldersPlugin(BasePlugin):
             sheet = BottomSheet(activity, True)
             configure_fullscreen_sheet(sheet)
 
-            dm = activity.getResources().getDisplayMetrics()
-            panel_h = int(dm.heightPixels * 0.94)
+            _, _, safe_max_h = compute_safe_sheet_bounds(activity)
+            panel_h = safe_max_h
 
             root = LinearLayout(activity)
             root.setOrientation(LinearLayout.VERTICAL)
