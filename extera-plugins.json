@@ -24,18 +24,19 @@
     {
       "id": "topic_folders",
       "name": "拾光话题夹",
-      "description": "v1.1.0 默认全屏、修复上滑误退、编辑时点「查看」预览话题后返回自动恢复草稿、最新消息摘要、批量归类与文件夹排序。",
+      "description": "论坛群组话题分类与无限置顶：支持顶部下划线标签栏（原生融合）与左侧 72dp 垂直导轨（单手秒切）双布局一键切换，纯净无 Emoji 矢量图标、日夜间自适应、关键词自动归类、边看话题边分类与批量整理。",
       "author": "Aoki222",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "chats"
       ],
       "file": "plugins/topic_folders.plugin",
-      "sha256": "15e25539cb5eb6b01d11ccfff7293de8840fc5707718451b772be3fad47e4398",
-      "size": 94263,
-      "updated_at": "2026-12-16T13:32:16Z"
+      "sha256": "28d66bcd8e48148781e70689b7f1a0af0c57dc87d62cb34149468d92ca63ffaf",
+      "size": 113475,
+      "updated_at": "2026-12-16T13:50:51Z"
     }
-  ]
+  ],
+  "updated_at": "2026-12-16T13:50:51Z"
 }

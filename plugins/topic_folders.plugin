@@ -1,10 +1,11 @@
 __id__ = "topic_folders"
 __name__ = "拾光话题夹"
-__description__ = "群组话题（Forum Topics）全屏文件夹分类、无限本地置顶、关键词自动归类、预览话题自动返回编辑草稿与批量整理。"
+__description__ = "v2.0.0 旗舰视觉重构：支持 Telegram 原生顶栏（方案 A）与左侧垂直导轨（方案 D）一键切换，零 Emoji、自绘矢量图标、无限本地置顶、关键词自动归类与预览自动返回草稿。"
 __author__ = "Aoki222"
-__version__ = "1.1.0"
+__version__ = "2.0.0"
 __min_version__ = "11.12.0"
 
+import hashlib
 import json
 import os
 import time
@@ -14,7 +15,7 @@ from android_utils import OnClickListener, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_last_fragment, get_messages_controller
 from ui.bulletin import BulletinHelper
-from ui.settings import Divider, Header, Switch, Text
+from ui.settings import Divider, Header, Selector, Switch, Text
 
 try:
     from base_plugin import MethodHook
@@ -35,10 +36,10 @@ except Exception:
 
 from java import dynamic_proxy, jarray, jfloat
 from android.content import ClipData, ClipboardManager, Context
-from android.graphics import Color, Typeface
+from android.graphics import Bitmap, Canvas, Color, Paint, Path, RectF, Typeface
 from android.graphics.drawable import GradientDrawable
 from android.os import Bundle
-from android.text import TextWatcher
+from android.text import TextUtils, TextWatcher
 from android.util import TypedValue
 from android.view import Gravity, View
 from android.widget import (
@@ -46,6 +47,7 @@ from android.widget import (
     EditText,
     FrameLayout,
     HorizontalScrollView,
+    ImageView,
     LinearLayout,
     ScrollView,
     TextView,
@@ -61,9 +63,27 @@ except Exception:
 
 
 SORT_MODES = [
-    ("latest", "最新 ▾"),
-    ("unread", "未读优先 ▾"),
-    ("name", "名称 ▾"),
+    ("latest", "按最新"),
+    ("unread", "未读优先"),
+    ("name", "按名称"),
+]
+
+AVATAR_PALETTE_LIGHT = [
+    ("#E3F2FD", "#1E88E5"),
+    ("#FCE8EE", "#D84374"),
+    ("#E8F5E9", "#43A047"),
+    ("#FFF3E0", "#FB8C00"),
+    ("#EDE7F6", "#7E57C2"),
+    ("#E0F2F1", "#00897B"),
+]
+
+AVATAR_PALETTE_DARK = [
+    ("#1B334B", "#64B5F6"),
+    ("#3D1E2E", "#F48FB1"),
+    ("#1C3825", "#81C784"),
+    ("#3F2D17", "#FFB74D"),
+    ("#2E2346", "#B39DDB"),
+    ("#163836", "#4DB6AC"),
 ]
 
 
@@ -91,51 +111,146 @@ def make_sheet_bg(color: int) -> GradientDrawable:
     return bg
 
 
-def get_theme_colors() -> Dict[str, int]:
-    is_dark = False
+def is_dark_theme() -> bool:
     try:
-        is_dark = bool(Theme.isCurrentThemeDark())
+        return bool(Theme.isCurrentThemeDark())
     except Exception:
-        pass
-    if is_dark:
+        return False
+
+
+def get_native_palette() -> Dict[str, int]:
+    """Telegram-native refined Day/Night palette (zero harsh borders)."""
+    if is_dark_theme():
         return {
-            "bg": Color.parseColor("#1D1B18"),
-            "card": Color.parseColor("#27241F"),
-            "border": Color.parseColor("#38332B"),
-            "text": Color.parseColor("#F5EFE6"),
-            "subtext": Color.parseColor("#ACA396"),
-            "accent": Color.parseColor("#E6B83A"),
-            "accent_deep": Color.parseColor("#C9961A"),
-            "accent_text": Color.parseColor("#1D1912"),
-            "track": Color.parseColor("#322E27"),
-            "danger": Color.parseColor("#E06C62"),
-            "badge_bg": Color.parseColor("#3B331F"),
-            "badge_text": Color.parseColor("#F3C856"),
-            "unread_bg": Color.parseColor("#5B8C5A"),
+            "bg": Color.parseColor("#17212B"),
+            "surface": Color.parseColor("#1E2C3A"),
+            "rail_bg": Color.parseColor("#121A24"),
+            "strip_bg": Color.parseColor("#1B2632"),
+            "divider": Color.parseColor("#243242"),
+            "border": Color.parseColor("#2A394A"),
+            "text": Color.parseColor("#F5F7FA"),
+            "subtext": Color.parseColor("#7F91A4"),
+            "muted": Color.parseColor("#5D7083"),
+            "accent": Color.parseColor("#50A8EB"),
+            "accent_soft": Color.parseColor("#1E364D"),
+            "accent_text": Color.parseColor("#FFFFFF"),
+            "chip_bg": Color.parseColor("#223140"),
+            "chip_text": Color.parseColor("#9EB2C5"),
+            "unread_bg": Color.parseColor("#50A8EB"),
+            "unread_muted": Color.parseColor("#3E5062"),
             "unread_text": Color.parseColor("#FFFFFF"),
-            "green_bg": Color.parseColor("#243122"),
-            "green_border": Color.parseColor("#3D5439"),
-            "green_text": Color.parseColor("#A7CB93"),
+            "danger": Color.parseColor("#EE686F"),
+            "rail_badge": Color.parseColor("#E55353"),
+            "selected_row": Color.parseColor("#1F3347"),
         }
     return {
-        "bg": Color.parseColor("#FAF6EE"),
-        "card": Color.parseColor("#FFFFFF"),
-        "border": Color.parseColor("#EAE2D3"),
-        "text": Color.parseColor("#33291E"),
-        "subtext": Color.parseColor("#8D8070"),
-        "accent": Color.parseColor("#F3C13A"),
-        "accent_deep": Color.parseColor("#C68912"),
-        "accent_text": Color.parseColor("#33291E"),
-        "track": Color.parseColor("#EFE9DD"),
-        "danger": Color.parseColor("#C94A4A"),
-        "badge_bg": Color.parseColor("#FFF4D2"),
-        "badge_text": Color.parseColor("#9C640C"),
-        "unread_bg": Color.parseColor("#6A9955"),
+        "bg": Color.parseColor("#FFFFFF"),
+        "surface": Color.parseColor("#F4F6F9"),
+        "rail_bg": Color.parseColor("#F4F6F9"),
+        "strip_bg": Color.parseColor("#F8F9FB"),
+        "divider": Color.parseColor("#F0F2F5"),
+        "border": Color.parseColor("#E5E9F0"),
+        "text": Color.parseColor("#1C1E21"),
+        "subtext": Color.parseColor("#7D8794"),
+        "muted": Color.parseColor("#9AA3AF"),
+        "accent": Color.parseColor("#2AABEE"),
+        "accent_soft": Color.parseColor("#E8F4FD"),
+        "accent_text": Color.parseColor("#FFFFFF"),
+        "chip_bg": Color.parseColor("#F1F4F8"),
+        "chip_text": Color.parseColor("#637080"),
+        "unread_bg": Color.parseColor("#2AABEE"),
+        "unread_muted": Color.parseColor("#C4CDD5"),
         "unread_text": Color.parseColor("#FFFFFF"),
-        "green_bg": Color.parseColor("#EEF4EA"),
-        "green_border": Color.parseColor("#C8DBBA"),
-        "green_text": Color.parseColor("#536B43"),
+        "danger": Color.parseColor("#E53935"),
+        "rail_badge": Color.parseColor("#EF4444"),
+        "selected_row": Color.parseColor("#EDF6FD"),
     }
+
+
+def avatar_colors_for(seed: str) -> Tuple[int, int]:
+    h = int(hashlib.md5((seed or "T").encode("utf-8", errors="ignore")).hexdigest()[:6], 16)
+    pal = AVATAR_PALETTE_DARK if is_dark_theme() else AVATAR_PALETTE_LIGHT
+    bg_hex, fg_hex = pal[h % len(pal)]
+    return Color.parseColor(bg_hex), Color.parseColor(fg_hex)
+
+
+def make_vector_icon(kind: str, size_dp: float, color: int) -> Bitmap:
+    """Render crisp thin-stroke vector icons via Android Canvas (zero emoji!)."""
+    px = max(20, dp(size_dp))
+    bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    c = Canvas(bmp)
+    p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.setColor(color)
+    p.setStyle(Paint.Style.STROKE)
+    p.setStrokeWidth(max(1.5, px * 0.085))
+    p.setStrokeCap(Paint.Cap.ROUND)
+    p.setStrokeJoin(Paint.Join.ROUND)
+
+    u = px / 24.0
+    if kind == "search":
+        c.drawCircle(10.5 * u, 10.5 * u, 6.2 * u, p)
+        c.drawLine(15.2 * u, 15.2 * u, 20.0 * u, 20.0 * u, p)
+    elif kind == "close":
+        c.drawLine(6.0 * u, 6.0 * u, 18.0 * u, 18.0 * u, p)
+        c.drawLine(18.0 * u, 6.0 * u, 6.0 * u, 18.0 * u, p)
+    elif kind == "plus":
+        c.drawLine(12.0 * u, 5.5 * u, 12.0 * u, 18.5 * u, p)
+        c.drawLine(5.5 * u, 12.0 * u, 18.5 * u, 12.0 * u, p)
+    elif kind == "batch":
+        c.drawRoundRect(RectF(4.0 * u, 4.0 * u, 20.0 * u, 20.0 * u), 3.5 * u, 3.5 * u, p)
+        path = Path()
+        path.moveTo(8.0 * u, 12.2 * u)
+        path.lineTo(10.8 * u, 15.0 * u)
+        path.lineTo(16.2 * u, 9.2 * u)
+        c.drawPath(path, p)
+    elif kind == "more":
+        p.setStyle(Paint.Style.FILL)
+        r = max(1.3, 1.5 * u)
+        c.drawCircle(12.0 * u, 6.0 * u, r, p)
+        c.drawCircle(12.0 * u, 12.0 * u, r, p)
+        c.drawCircle(12.0 * u, 18.0 * u, r, p)
+    elif kind == "layout_rail":
+        # Sidebar rail icon: outer rect + vertical divider on left
+        c.drawRoundRect(RectF(3.5 * u, 4.5 * u, 20.5 * u, 19.5 * u), 2.8 * u, 2.8 * u, p)
+        c.drawLine(9.0 * u, 4.5 * u, 9.0 * u, 19.5 * u, p)
+    elif kind == "layout_tabs":
+        # Top tabs icon: outer rect + horizontal divider near top
+        c.drawRoundRect(RectF(3.5 * u, 4.5 * u, 20.5 * u, 19.5 * u), 2.8 * u, 2.8 * u, p)
+        c.drawLine(3.5 * u, 9.5 * u, 20.5 * u, 9.5 * u, p)
+    elif kind == "pin":
+        p.setStyle(Paint.Style.FILL)
+        path = Path()
+        path.moveTo(14.5 * u, 4.0 * u)
+        path.lineTo(20.0 * u, 9.5 * u)
+        path.lineTo(18.5 * u, 11.0 * u)
+        path.lineTo(16.5 * u, 10.2 * u)
+        path.lineTo(13.2 * u, 13.5 * u)
+        path.lineTo(14.0 * u, 16.0 * u)
+        path.lineTo(12.6 * u, 17.4 * u)
+        path.lineTo(9.2 * u, 14.0 * u)
+        path.lineTo(5.2 * u, 19.2 * u)
+        path.lineTo(4.8 * u, 18.8 * u)
+        path.lineTo(10.0 * u, 14.8 * u)
+        path.lineTo(6.6 * u, 11.4 * u)
+        path.lineTo(8.0 * u, 10.0 * u)
+        path.lineTo(10.5 * u, 10.8 * u)
+        path.lineTo(13.8 * u, 7.5 * u)
+        path.lineTo(13.0 * u, 5.5 * u)
+        path.close()
+        c.drawPath(path, p)
+    elif kind == "chevron":
+        path = Path()
+        path.moveTo(9.5 * u, 6.5 * u)
+        path.lineTo(15.0 * u, 12.0 * u)
+        path.lineTo(9.5 * u, 17.5 * u)
+        c.drawPath(path, p)
+    elif kind == "left":
+        path = Path()
+        path.moveTo(14.5 * u, 6.5 * u)
+        path.lineTo(9.0 * u, 12.0 * u)
+        path.lineTo(14.5 * u, 17.5 * u)
+        c.drawPath(path, p)
+    return bmp
 
 
 def parse_keywords(raw: str) -> List[str]:
@@ -166,7 +281,6 @@ def format_short_time(ts: int) -> str:
 
 
 def configure_fullscreen_sheet(sheet):
-    """Prevent accidental swipe-to-dismiss while scrolling nested lists and use full height."""
     for fn_name, arg in (
         ("setAllowNestedScroll", True),
         ("setApplyTopPadding", False),
@@ -272,7 +386,21 @@ class TopicFoldersPlugin(BasePlugin):
         except Exception:
             pass
 
-    # ==================== Persistence ====================
+    # ==================== Layout Mode & Persistence ====================
+
+    def _get_layout_mode(self) -> str:
+        val = self.get_setting("layout_mode_idx", 0)
+        try:
+            if int(val) == 1:
+                return "rail"
+        except Exception:
+            pass
+        return "tabs"
+
+    def _toggle_layout_mode(self) -> str:
+        nxt = "rail" if self._get_layout_mode() == "tabs" else "tabs"
+        self.set_setting("layout_mode_idx", 1 if nxt == "rail" else 0)
+        return nxt
 
     def _get_store_path(self) -> str:
         try:
@@ -461,10 +589,8 @@ class TopicFoldersPlugin(BasePlugin):
         if (time.time() - float(draft.get("ts") or 0)) > 600:
             self._pending_editor_draft = None
             return
-        # Wait at least 0.4s after launching preview so the preview ChatActivity's own onResume doesn't pop it!
         if (time.time() - float(draft.get("ts") or 0)) < 0.45:
             return
-        # Check if this fragment is the previewed topic chat itself; if so, do NOT pop yet!
         try:
             cls_name = str(frag.getClass().getSimpleName())
             if cls_name == "ChatActivity":
@@ -487,7 +613,14 @@ class TopicFoldersPlugin(BasePlugin):
 
     def create_settings(self) -> List[Any]:
         return [
-            Header(text="拾光话题夹（群组 Topics 增强）"),
+            Header(text="拾光话题夹 · 布局与外观"),
+            Selector(
+                key="layout_mode_idx",
+                text="默认界面布局",
+                default=0,
+                items=["顶部原生标签栏（方案 A）", "左侧垂直导轨（方案 D）"],
+                icon="msg_folders",
+            ),
             Switch(
                 key="show_topics_header_btn",
                 text="在群话题页顶栏显示快捷文件夹图标",
@@ -496,7 +629,7 @@ class TopicFoldersPlugin(BasePlugin):
             ),
             Divider(),
             Text(
-                text="使用提示：进入任意开启话题的群组 → 点右上角文件夹图标或「⋮ → 拾光话题夹」，支持全屏浏览、无限置顶、关键词自动归类与编辑时点「查看」预览后自动返回。",
+                text="在话题夹顶栏点击布局图标即可在「顶部原生标签栏」与「左侧垂直导轨」之间即时切换。",
                 icon="msg_info",
             ),
         ]
@@ -572,20 +705,20 @@ class TopicFoldersPlugin(BasePlugin):
                 if media is not None:
                     mcls = str(media.getClass().getSimpleName()).lower()
                     if "photo" in mcls:
-                        prefix = "🖼 "
+                        prefix = "图片 · "
                     elif "document" in mcls:
                         doc = getattr(media, "document", None)
                         mime = str(getattr(doc, "mime_type", "") or "").lower() if doc is not None else ""
                         if "video" in mime:
-                            prefix = "🎬 "
+                            prefix = "视频 · "
                         elif "audio" in mime:
-                            prefix = "🎵 "
+                            prefix = "音频 · "
                         else:
-                            prefix = "📎 "
+                            prefix = "文件 · "
                 if txt:
                     preview = prefix + (txt[:46] + "…" if len(txt) > 46 else txt)
                 elif prefix:
-                    preview = prefix + "媒体消息"
+                    preview = prefix.rstrip(" ·")
         except Exception:
             pass
         return preview, msg_date
@@ -729,20 +862,58 @@ class TopicFoldersPlugin(BasePlugin):
             self._pending_editor_draft = None
         self._open_topics_sheet(frag, chat_id, title, resume_draft=draft)
 
-    # ==================== UI Helpers ====================
+    # ==================== Native UI Component Builders ====================
 
-    def _make_edit_text(self, ctx, colors, hint: str, text: str = "") -> EditText:
+    def _make_icon_btn(self, ctx, kind: str, color: int, size_dp: float = 20, box_dp: float = 36, on_click=None) -> FrameLayout:
+        box = FrameLayout(ctx)
+        box.setClickable(True)
+        box.setFocusable(True)
+        iv = ImageView(ctx)
+        iv.setImageBitmap(make_vector_icon(kind, size_dp, color))
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
+        ilp = FrameLayout.LayoutParams(dp(size_dp), dp(size_dp))
+        ilp.gravity = Gravity.CENTER
+        box.addView(iv, ilp)
+        box.setLayoutParams(LinearLayout.LayoutParams(dp(box_dp), dp(box_dp)))
+        if on_click is not None:
+            box.setOnClickListener(OnClickListener(on_click))
+        return box
+
+    def _make_avatar(self, ctx, title: str, size_dp: float = 42) -> TextView:
+        clean = (title or "T").strip()
+        ch = clean[0].upper() if clean else "T"
+        bg_c, fg_c = avatar_colors_for(clean)
+        av = TextView(ctx)
+        av.setText(ch)
+        av.setGravity(Gravity.CENTER)
+        av.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5 if size_dp >= 40 else 13.5)
+        av.setTypeface(Typeface.DEFAULT_BOLD)
+        av.setTextColor(fg_c)
+        av.setBackground(make_round_bg(bg_c, size_dp / 2.0))
+        av.setLayoutParams(LinearLayout.LayoutParams(dp(size_dp), dp(size_dp)))
+        return av
+
+    def _make_edit_text(self, ctx, pal, hint: str, text: str = "") -> EditText:
         et = EditText(ctx)
         et.setHint(hint)
         if text:
             et.setText(text)
-        et.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-        et.setTextColor(colors["text"])
-        et.setHintTextColor(colors["subtext"])
+        et.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+        et.setTextColor(pal["text"])
+        et.setHintTextColor(pal["subtext"])
         et.setSingleLine(True)
-        et.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
-        et.setPadding(dp(11), dp(8), dp(11), dp(8))
+        et.setBackground(make_round_bg(pal["surface"], 11))
+        et.setPadding(dp(12), dp(8), dp(12), dp(8))
         return et
+
+    def _make_hairline(self, ctx, pal, left_dp: float = 0) -> View:
+        v = View(ctx)
+        v.setBackgroundColor(pal["divider"])
+        lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+        if left_dp > 0:
+            lp.leftMargin = dp(left_dp)
+        v.setLayoutParams(lp)
+        return v
 
     def _copy_to_clipboard(self, ctx, label: str, text: str):
         try:
@@ -755,7 +926,7 @@ class TopicFoldersPlugin(BasePlugin):
             pass
         self._toast_error("复制失败")
 
-    # ==================== Saved Forum Groups Picker (from Drawer) ====================
+    # ==================== Saved Forum Groups Picker ====================
 
     def _open_saved_chats_picker(self, parent_frag):
         def _build():
@@ -764,81 +935,79 @@ class TopicFoldersPlugin(BasePlugin):
                 if activity is None:
                     self._toast_error("请先进入一个开启话题的群组")
                     return
-                colors = get_theme_colors()
+                pal = get_native_palette()
                 sheet = BottomSheet(activity, True)
                 configure_fullscreen_sheet(sheet)
 
                 root = LinearLayout(activity)
                 root.setOrientation(LinearLayout.VERTICAL)
-                root.setBackground(make_sheet_bg(colors["bg"]))
-                root.setPadding(dp(16), dp(12), dp(16), dp(20))
+                root.setBackground(make_sheet_bg(pal["bg"]))
+                root.setPadding(0, dp(10), 0, dp(18))
 
                 hdr = LinearLayout(activity)
                 hdr.setOrientation(LinearLayout.HORIZONTAL)
                 hdr.setGravity(Gravity.CENTER_VERTICAL)
-                hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                hlp.bottomMargin = dp(10)
+                hdr.setPadding(dp(18), dp(6), dp(10), dp(10))
 
                 title_tv = TextView(activity)
-                title_tv.setText("🗂 拾光话题夹 · 已记录的群组")
-                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
+                title_tv.setText("已记录的话题群组")
+                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18)
                 title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                title_tv.setTextColor(colors["text"])
+                title_tv.setTextColor(pal["text"])
                 title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
                 hdr.addView(title_tv)
-
-                cls_btn = TextView(activity)
-                cls_btn.setText("✕")
-                cls_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-                cls_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                cls_btn.setTextColor(colors["subtext"])
-                cls_btn.setBackground(make_round_bg(colors["card"], 9, colors["border"], 0.8))
-                cls_btn.setPadding(dp(10), dp(5), dp(10), dp(5))
-                cls_btn.setOnClickListener(OnClickListener(lambda _v: sheet.dismiss()))
-                hdr.addView(cls_btn)
-                root.addView(hdr, hlp)
+                hdr.addView(self._make_icon_btn(activity, "close", pal["subtext"], 18, 36, lambda _v: sheet.dismiss()))
+                root.addView(hdr)
+                root.addView(self._make_hairline(activity, pal))
 
                 chats = self._store.get("chats") or {}
                 if not chats:
                     emp = TextView(activity)
-                    emp.setText("还没有记录过话题群组。\n请先进入任意开启话题的群组，点击右上角文件夹图标或「⋮ → 拾光话题夹」开始分类。")
-                    emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-                    emp.setTextColor(colors["subtext"])
-                    emp.setPadding(dp(4), dp(16), dp(4), dp(16))
+                    emp.setText("尚未记录任何话题群组。\n请先进入任意开启话题的群组，点击右上角文件夹图标开始使用。")
+                    emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+                    emp.setTextColor(pal["subtext"])
+                    emp.setPadding(dp(20), dp(24), dp(20), dp(24))
                     root.addView(emp)
                 else:
                     for cid_str, cfg in chats.items():
                         cid = int(cid_str)
+                        nm = str(cfg.get("title") or cid_str)
                         row = LinearLayout(activity)
                         row.setOrientation(LinearLayout.HORIZONTAL)
                         row.setGravity(Gravity.CENTER_VERTICAL)
-                        row.setBackground(make_round_bg(colors["card"], 12, colors["border"], 1.0))
-                        row.setPadding(dp(12), dp(11), dp(12), dp(11))
-                        rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        rlp.bottomMargin = dp(8)
+                        row.setPadding(dp(16), dp(12), dp(16), dp(12))
 
-                        tv = TextView(activity)
-                        f_cnt = len(cfg.get("folders") or [])
-                        p_cnt = len(cfg.get("pinned_ids") or [])
-                        tv.setText(f"{cfg.get('title') or cid_str}\n{f_cnt} 个文件夹 · {p_cnt} 个本地置顶")
-                        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-                        tv.setTextColor(colors["text"])
-                        tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                        row.addView(tv)
+                        av = self._make_avatar(activity, nm, 40)
+                        row.addView(av)
 
-                        go_tv = TextView(activity)
-                        go_tv.setText("打开 ›")
-                        go_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-                        go_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                        go_tv.setTextColor(colors["accent_deep"])
-                        row.addView(go_tv)
+                        mid = LinearLayout(activity)
+                        mid.setOrientation(LinearLayout.VERTICAL)
+                        mlp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+                        mlp.leftMargin = dp(12)
+                        t1 = TextView(activity)
+                        t1.setText(nm)
+                        t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
+                        t1.setTypeface(Typeface.DEFAULT_BOLD)
+                        t1.setTextColor(pal["text"])
+                        mid.addView(t1)
+                        t2 = TextView(activity)
+                        t2.setText(f"{len(cfg.get('folders') or [])} 个文件夹 · {len(cfg.get('pinned_ids') or [])} 个本地置顶")
+                        t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                        t2.setTextColor(pal["subtext"])
+                        mid.addView(t2)
+                        row.addView(mid, mlp)
 
-                        def on_pick(_v, c=cid, nm=str(cfg.get("title") or "")):
+                        chev = ImageView(activity)
+                        chev.setImageBitmap(make_vector_icon("chevron", 16, pal["muted"]))
+                        row.addView(chev, LinearLayout.LayoutParams(dp(16), dp(16)))
+
+                        def on_pick(_v, c=cid, name=nm):
                             sheet.dismiss()
-                            self._open_topics_sheet(parent_frag, c, nm)
+                            self._open_topics_sheet(parent_frag, c, name)
 
                         row.setOnClickListener(OnClickListener(on_pick))
-                        root.addView(row, rlp)
+                        root.addView(row)
+                        root.addView(self._make_hairline(activity, pal, 68))
 
                 scroll = ScrollView(activity)
                 scroll.addView(root)
@@ -849,7 +1018,7 @@ class TopicFoldersPlugin(BasePlugin):
 
         run_on_ui_thread(_build)
 
-    # ==================== Main Full-Screen Topic Folders Sheet ====================
+    # ==================== Main Dual-Layout Full-Screen Sheet (Plan A + Plan D) ====================
 
     def _open_topics_sheet(self, parent_frag, chat_id: int, chat_title: str, resume_draft: Optional[Dict[str, Any]] = None):
         def _build():
@@ -858,7 +1027,7 @@ class TopicFoldersPlugin(BasePlugin):
                 if activity is None:
                     self._toast_error("未找到当前页面 Activity")
                     return
-                colors = get_theme_colors()
+                pal = get_native_palette()
                 cfg = self._get_chat_cfg(chat_id, chat_title)
                 sheet = BottomSheet(activity, True)
                 configure_fullscreen_sheet(sheet)
@@ -866,163 +1035,24 @@ class TopicFoldersPlugin(BasePlugin):
                 dm = activity.getResources().getDisplayMetrics()
                 panel_h = int(dm.heightPixels * 0.94)
 
-                root = LinearLayout(activity)
-                root.setOrientation(LinearLayout.VERTICAL)
-                root.setBackground(make_sheet_bg(colors["bg"]))
-                root.setPadding(dp(14), dp(12), dp(14), dp(10))
-                root.setLayoutParams(FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, panel_h))
-
-                # Header Row: Title + Batch + Backup + Refresh + Close
-                hdr = LinearLayout(activity)
-                hdr.setOrientation(LinearLayout.HORIZONTAL)
-                hdr.setGravity(Gravity.CENTER_VERTICAL)
-                hdr_lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                hdr_lp.bottomMargin = dp(9)
-
-                title_tv = TextView(activity)
-                title_tv.setText(f"🗂 {cfg.get('title') or chat_title or '群话题夹'}")
-                title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5)
-                title_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                title_tv.setTextColor(colors["text"])
-                title_tv.setSingleLine(True)
-                title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                hdr.addView(title_tv)
-
-                def make_hdr_btn(lbl: str, text_color: int, right_dp: int = 5):
-                    b = TextView(activity)
-                    b.setText(lbl)
-                    b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                    b.setTypeface(Typeface.DEFAULT_BOLD)
-                    b.setTextColor(text_color)
-                    b.setBackground(make_round_bg(colors["card"], 9, colors["border"], 0.8))
-                    b.setPadding(dp(8), dp(5), dp(8), dp(5))
-                    blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    if right_dp > 0:
-                        blp.rightMargin = dp(right_dp)
-                    hdr.addView(b, blp)
-                    return b
-
-                batch_btn = make_hdr_btn("批量", colors["text"], 5)
-                mig_btn = make_hdr_btn("备份", colors["text"], 5)
-                ref_btn = make_hdr_btn("刷新", colors["accent_deep"], 5)
-                close_btn = make_hdr_btn("✕", colors["subtext"], 0)
-                close_btn.setOnClickListener(OnClickListener(lambda _v: sheet.dismiss()))
-                root.addView(hdr, hdr_lp)
-
-                # Folder Tabs Row (HorizontalScrollView with Unread Badges)
-                tabs_scroll = HorizontalScrollView(activity)
-                tabs_scroll.setHorizontalScrollBarEnabled(False)
-                tabs_row = LinearLayout(activity)
-                tabs_row.setOrientation(LinearLayout.HORIZONTAL)
-                tabs_scroll.addView(tabs_row)
-                tslp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                tslp.bottomMargin = dp(8)
-                root.addView(tabs_scroll, tslp)
-
-                # Search + Sort Row
-                srow = LinearLayout(activity)
-                srow.setOrientation(LinearLayout.HORIZONTAL)
-                srow.setGravity(Gravity.CENTER_VERTICAL)
-                srlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                srlp.bottomMargin = dp(7)
-
-                search_et = self._make_edit_text(activity, colors, "搜索话题名、备注或最新内容...")
-                search_et.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                srow.addView(search_et)
-
-                sort_btn = TextView(activity)
-                sort_btn.setText(SORT_MODES[self._sort_idx][1])
-                sort_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                sort_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                sort_btn.setTextColor(colors["text"])
-                sort_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
-                sort_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
-                sblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                sblp.leftMargin = dp(6)
-                srow.addView(sort_btn, sblp)
-                root.addView(srow, srlp)
-
-                status_tv = TextView(activity)
-                status_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                status_tv.setTextColor(colors["subtext"])
-                stlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                stlp.bottomMargin = dp(6)
-                root.addView(status_tv, stlp)
-
-                # Scrollable Topics List (NestedScrollingEnabled prevents accidental swipe dismiss)
-                list_scroll = ScrollView(activity)
-                try:
-                    list_scroll.setNestedScrollingEnabled(True)
-                    list_scroll.setFillViewport(True)
-                except Exception:
-                    pass
-                list_scroll.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0))
-                list_box = LinearLayout(activity)
-                list_box.setOrientation(LinearLayout.VERTICAL)
-                list_scroll.addView(list_box)
-                root.addView(list_scroll)
-
-                # Fixed Bottom Batch Action Bar (visible only in batch mode)
-                batch_bar = LinearLayout(activity)
-                batch_bar.setOrientation(LinearLayout.HORIZONTAL)
-                batch_bar.setGravity(Gravity.CENTER_VERTICAL)
-                batch_bar.setBackground(make_round_bg(colors["card"], 12, colors["border"], 1.0))
-                batch_bar.setPadding(dp(10), dp(8), dp(10), dp(8))
-                batch_bar.setVisibility(View.GONE)
-                bblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                bblp.topMargin = dp(8)
-
-                batch_info_tv = TextView(activity)
-                batch_info_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                batch_info_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                batch_info_tv.setTextColor(colors["text"])
-                batch_info_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                batch_bar.addView(batch_info_tv)
-
-                batch_pin_btn = TextView(activity)
-                batch_pin_btn.setText("批量置顶")
-                batch_pin_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                batch_pin_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                batch_pin_btn.setTextColor(colors["text"])
-                batch_pin_btn.setBackground(make_round_bg(colors["bg"], 9, colors["border"], 0.9))
-                batch_pin_btn.setPadding(dp(10), dp(7), dp(10), dp(7))
-                bplp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                bplp.rightMargin = dp(6)
-                batch_bar.addView(batch_pin_btn, bplp)
-
-                batch_move_btn = TextView(activity)
-                batch_move_btn.setText("移入文件夹")
-                batch_move_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                batch_move_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                batch_move_btn.setTextColor(colors["accent_text"])
-                batch_move_btn.setBackground(make_round_bg(colors["accent"], 9, colors["accent_deep"], 0.8))
-                batch_move_btn.setPadding(dp(12), dp(7), dp(12), dp(7))
-                batch_bar.addView(batch_move_btn)
-                root.addView(batch_bar, bblp)
+                shell = FrameLayout(activity)
+                shell.setBackground(make_sheet_bg(pal["bg"]))
+                shell.setLayoutParams(FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, panel_h))
 
                 state = {
+                    "layout": self._get_layout_mode(),  # "tabs" (Plan A) | "rail" (Plan D)
                     "tab": str(resume_draft.get("return_tab") or "all") if resume_draft else "all",
                     "query": "",
+                    "search_open": False,
                     "topics": self._fetch_topics(chat_id),
                     "batch_mode": False,
                     "batch_ids": set(),
                 }
 
-                def update_batch_bar():
-                    if state["batch_mode"]:
-                        batch_bar.setVisibility(View.VISIBLE)
-                        batch_btn.setText("退出批量")
-                        batch_btn.setTextColor(colors["danger"])
-                        batch_info_tv.setText(f"已选 {len(state['batch_ids'])} 个话题")
-                    else:
-                        batch_bar.setVisibility(View.GONE)
-                        batch_btn.setText("批量")
-                        batch_btn.setTextColor(colors["text"])
-
                 def launch_editor(folder_id: Optional[str], draft_override: Optional[Dict[str, Any]] = None):
                     self._open_folder_editor(
                         activity,
-                        colors,
+                        pal,
                         parent_frag,
                         chat_id,
                         chat_title,
@@ -1030,73 +1060,59 @@ class TopicFoldersPlugin(BasePlugin):
                         state["topics"],
                         folder_id,
                         state["tab"],
-                        on_done=lambda: (render_tabs(), render_list()),
+                        on_done=lambda: rebuild_shell(),
                         on_close_parent=lambda: sheet.dismiss(),
                         draft=draft_override,
                     )
 
-                def render_tabs():
-                    tabs_row.removeAllViews()
-                    topics = state["topics"]
-                    aliases = cfg.get("aliases") or {}
-                    folders = cfg.get("folders") or []
-                    unread_total = sum(1 for t in topics if int(t.get("unread") or 0) > 0)
+                def open_overflow_menu():
+                    ms = BottomSheet(activity, True)
+                    configure_fullscreen_sheet(ms)
+                    box = LinearLayout(activity)
+                    box.setOrientation(LinearLayout.VERTICAL)
+                    box.setBackground(make_sheet_bg(pal["bg"]))
+                    box.setPadding(dp(16), dp(14), dp(16), dp(20))
 
-                    builtin = [
-                        ("all", f"全部 ({len(topics)})"),
-                        ("pinned", f"📌 置顶 ({len(cfg.get('pinned_ids') or [])})"),
-                        ("unread", f"未读 ({unread_total})" if unread_total else "未读"),
-                        ("unclassified", "未分类"),
-                    ]
-                    custom = []
-                    for f in folders:
-                        fid = str(f["id"])
-                        f_unread = sum(
-                            1
-                            for t in topics
-                            if int(t.get("unread") or 0) > 0
-                            and self._topic_matches_folder(t, f, str(aliases.get(str(t["id"]), "") or ""))
-                        )
-                        lbl = f"{f['name']} · {f_unread}" if f_unread > 0 else str(f["name"])
-                        custom.append((fid, lbl))
+                    def add_item(label: str, sub: str, on_tap):
+                        r = LinearLayout(activity)
+                        r.setOrientation(LinearLayout.VERTICAL)
+                        r.setPadding(dp(12), dp(12), dp(12), dp(12))
+                        t1 = TextView(activity)
+                        t1.setText(label)
+                        t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
+                        t1.setTypeface(Typeface.DEFAULT_BOLD)
+                        t1.setTextColor(pal["text"])
+                        r.addView(t1)
+                        if sub:
+                            t2 = TextView(activity)
+                            t2.setText(sub)
+                            t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                            t2.setTextColor(pal["subtext"])
+                            r.addView(t2)
+                        r.setOnClickListener(OnClickListener(lambda _v: (ms.dismiss(), on_tap())))
+                        box.addView(r)
+                        box.addView(self._make_hairline(activity, pal))
 
-                    for tab_id, label in builtin + custom:
-                        is_sel = state["tab"] == tab_id
-                        tv = TextView(activity)
-                        tv.setText(label)
-                        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                        tv.setTypeface(Typeface.DEFAULT_BOLD)
-                        tv.setPadding(dp(11), dp(6), dp(11), dp(6))
-                        tv.setBackground(
-                            make_round_bg(
-                                colors["accent"] if is_sel else colors["card"],
-                                14,
-                                colors["accent_deep"] if is_sel else colors["border"],
-                                0.8,
-                            )
-                        )
-                        tv.setTextColor(colors["accent_text"] if is_sel else colors["text"])
-                        lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        lp.setMargins(0, 0, dp(6), 0)
-                        tv.setLayoutParams(lp)
-                        tv.setOnClickListener(OnClickListener(lambda _v, tid=tab_id: (state.__setitem__("tab", tid), render_tabs(), render_list())))
+                    cur_mode = "左侧垂直导轨（方案 D）" if state["layout"] == "tabs" else "顶部原生标签栏（方案 A）"
+                    add_item(
+                        f"切换为{cur_mode}",
+                        "随时在两种布局之间自由切换",
+                        lambda: (state.__setitem__("layout", self._toggle_layout_mode()), rebuild_shell()),
+                    )
+                    add_item(
+                        "刷新话题列表",
+                        "从客户端内存重新同步最新话题与未读数",
+                        lambda: (state.__setitem__("topics", self._fetch_topics(chat_id)), rebuild_shell(), self._toast_info(f"已刷新，共 {len(state['topics'])} 个话题")),
+                    )
+                    add_item(
+                        "导出 / 导入配置备份",
+                        "一键复制 JSON，支持跨客户端与换机迁移",
+                        lambda: self._open_backup_sheet(activity, pal, lambda: rebuild_shell()),
+                    )
+                    ms.setCustomView(box)
+                    ms.show()
 
-                        if tab_id not in ("all", "pinned", "unread", "unclassified"):
-                            tv.setOnLongClickListener(SimpleLongClickListener(lambda _v, fid=tab_id: launch_editor(fid)))
-                        tabs_row.addView(tv)
-
-                    add_tv = TextView(activity)
-                    add_tv.setText("+ 新建")
-                    add_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                    add_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                    add_tv.setPadding(dp(11), dp(6), dp(11), dp(6))
-                    add_tv.setBackground(make_round_bg(colors["green_bg"], 14, colors["green_border"], 0.8))
-                    add_tv.setTextColor(colors["green_text"])
-                    add_tv.setOnClickListener(OnClickListener(lambda _v: launch_editor(None)))
-                    tabs_row.addView(add_tv)
-
-                def render_list():
-                    list_box.removeAllViews()
+                def compute_filtered_topics():
                     topics = state["topics"]
                     pinned_list: List[int] = [int(x) for x in (cfg.get("pinned_ids") or [])]
                     pinned_set = set(pinned_list)
@@ -1104,7 +1120,6 @@ class TopicFoldersPlugin(BasePlugin):
                     folders: List[Dict[str, Any]] = cfg.get("folders") or []
                     tab = state["tab"]
                     q = state["query"].strip().lower()
-
                     active_folder = next((f for f in folders if str(f.get("id")) == tab), None)
 
                     filtered = []
@@ -1141,16 +1156,20 @@ class TopicFoldersPlugin(BasePlugin):
                         return (is_pin, pin_ord, -int(t.get("top_message") or 0), -int(t.get("date") or 0))
 
                     filtered.sort(key=sort_key)
+                    return filtered, pinned_set, active_folder
 
-                    hint_extra = " · 长按文件夹标签可编辑/排序" if active_folder is not None else " · 长按话题可分组/备注"
-                    status_tv.setText(f"显示 {len(filtered)} / 共 {len(topics)} 个话题{hint_extra}")
+                def populate_topic_list(list_box: LinearLayout, compact: bool, on_state_changed):
+                    list_box.removeAllViews()
+                    filtered, pinned_set, _ = compute_filtered_topics()
+                    aliases: Dict[str, str] = cfg.get("aliases") or {}
 
                     if not filtered:
                         emp = TextView(activity)
-                        emp.setText("当前分类下没有匹配的话题" if topics else "暂未读取到话题列表，请点右上角「刷新」或先在群话题页下拉加载一次。")
-                        emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-                        emp.setTextColor(colors["subtext"])
-                        emp.setPadding(dp(6), dp(22), dp(6), dp(22))
+                        emp.setText("当前分类下暂无话题" if state["topics"] else "暂未读取到话题，请在更多菜单中点「刷新」")
+                        emp.setGravity(Gravity.CENTER)
+                        emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+                        emp.setTextColor(pal["subtext"])
+                        emp.setPadding(dp(20), dp(40), dp(20), dp(40))
                         list_box.addView(emp)
                         return
 
@@ -1161,218 +1180,634 @@ class TopicFoldersPlugin(BasePlugin):
                         f_names = self._topic_folder_names(t, cfg)
                         preview = str(t.get("preview") or "")
                         date_str = format_short_time(int(t.get("date") or 0))
-
-                        card = LinearLayout(activity)
-                        card.setOrientation(LinearLayout.HORIZONTAL)
-                        card.setGravity(Gravity.CENTER_VERTICAL)
+                        display_title = f"{alias}（{t['title']}）" if alias else str(t["title"])
                         is_batch_sel = state["batch_mode"] and (tid in state["batch_ids"])
-                        card.setBackground(
-                            make_round_bg(
-                                colors["badge_bg"] if is_batch_sel else colors["card"],
-                                12,
-                                colors["accent_deep"] if (is_local_pin or is_batch_sel) else colors["border"],
-                                1.1 if (is_local_pin or is_batch_sel) else 0.8,
-                            )
-                        )
-                        card.setPadding(dp(11), dp(9), dp(9), dp(9))
-                        clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                        clp.bottomMargin = dp(7)
+
+                        row = LinearLayout(activity)
+                        row.setOrientation(LinearLayout.HORIZONTAL)
+                        row.setGravity(Gravity.CENTER_VERTICAL)
+                        row.setBackgroundColor(pal["selected_row"] if is_batch_sel else pal["bg"])
+                        h_pad = dp(12) if compact else dp(16)
+                        row.setPadding(h_pad, dp(11), h_pad, dp(11))
 
                         if state["batch_mode"]:
                             cb = CheckBox(activity)
                             cb.setChecked(is_batch_sel)
                             cb.setClickable(False)
                             cb.setFocusable(False)
-                            card.addView(cb)
+                            row.addView(cb)
 
-                        left = LinearLayout(activity)
-                        left.setOrientation(LinearLayout.VERTICAL)
-                        left.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                        if not compact:
+                            av = self._make_avatar(activity, alias or str(t["title"]), 42)
+                            av_lp = LinearLayout.LayoutParams(dp(42), dp(42))
+                            av_lp.rightMargin = dp(12)
+                            row.addView(av, av_lp)
 
-                        top_row = LinearLayout(activity)
-                        top_row.setOrientation(LinearLayout.HORIZONTAL)
-                        top_row.setGravity(Gravity.CENTER_VERTICAL)
+                        mid = LinearLayout(activity)
+                        mid.setOrientation(LinearLayout.VERTICAL)
+                        mid.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
 
-                        t_line = TextView(activity)
-                        prefix = "📌 " if is_local_pin else ("☁️ " if t.get("cloud_pin") else "")
-                        display_title = f"{alias}（{t['title']}）" if alias else str(t["title"])
-                        t_line.setText(f"{prefix}{display_title}")
-                        t_line.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
-                        t_line.setTypeface(Typeface.DEFAULT_BOLD)
-                        t_line.setTextColor(colors["text"])
-                        t_line.setMaxLines(1)
-                        t_line.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
-                        top_row.addView(t_line)
+                        # Line 1: Title + subtle folder chip
+                        line1 = LinearLayout(activity)
+                        line1.setOrientation(LinearLayout.HORIZONTAL)
+                        line1.setGravity(Gravity.CENTER_VERTICAL)
 
-                        if date_str:
-                            dt_tv = TextView(activity)
-                            dt_tv.setText(date_str)
-                            dt_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
-                            dt_tv.setTextColor(colors["subtext"])
-                            top_row.addView(dt_tv)
-                        left.addView(top_row)
+                        title_tv = TextView(activity)
+                        title_tv.setText(display_title)
+                        title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5 if compact else 15)
+                        title_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                        title_tv.setTextColor(pal["text"])
+                        title_tv.setSingleLine(True)
+                        title_tv.setEllipsize(TextUtils.TruncateAt.END)
+                        title_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                        line1.addView(title_tv)
 
-                        if preview:
-                            pv_tv = TextView(activity)
-                            pv_tv.setText(preview)
-                            pv_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-                            pv_tv.setTextColor(colors["subtext"])
-                            pv_tv.setMaxLines(1)
-                            left.addView(pv_tv)
+                        if f_names and state["tab"] in ("all", "pinned", "unread"):
+                            chip = TextView(activity)
+                            chip.setText(f_names[0])
+                            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
+                            chip.setTypeface(Typeface.DEFAULT_BOLD)
+                            chip.setTextColor(pal["chip_text"])
+                            chip.setBackground(make_round_bg(pal["chip_bg"], 4))
+                            chip.setPadding(dp(5), dp(1.5), dp(5), dp(1.5))
+                            clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            clp.leftMargin = dp(6)
+                            line1.addView(chip, clp)
+                        mid.addView(line1)
 
-                        sub_parts = []
-                        if f_names:
-                            sub_parts.append(" · ".join(f"[{fn}]" for fn in f_names[:3]))
-                        if t.get("closed"):
-                            sub_parts.append("已关闭")
-                        if sub_parts:
-                            sub_tv = TextView(activity)
-                            sub_tv.setText("  ".join(sub_parts))
-                            sub_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                            sub_tv.setTextColor(colors["badge_text"])
-                            left.addView(sub_tv)
+                        # Line 2: Clean preview text
+                        pv_tv = TextView(activity)
+                        pv_tv.setText(preview if preview else ("已关闭话题" if t.get("closed") else "点击查看话题消息"))
+                        pv_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5 if compact else 13)
+                        pv_tv.setTextColor(pal["subtext"])
+                        pv_tv.setSingleLine(True)
+                        pv_tv.setEllipsize(TextUtils.TruncateAt.END)
+                        plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                        plp.topMargin = dp(2)
+                        mid.addView(pv_tv, plp)
 
-                        card.addView(left)
+                        row.addView(mid)
 
+                        # Right Column: Timestamp + Unread / Vector Pin
                         if not state["batch_mode"]:
+                            right = LinearLayout(activity)
+                            right.setOrientation(LinearLayout.VERTICAL)
+                            right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL)
+                            rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            rlp.leftMargin = dp(10)
+
+                            if date_str:
+                                dt_tv = TextView(activity)
+                                dt_tv.setText(date_str)
+                                dt_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                                dt_tv.setTextColor(pal["muted"])
+                                right.addView(dt_tv)
+
+                            meta_row = LinearLayout(activity)
+                            meta_row.setOrientation(LinearLayout.HORIZONTAL)
+                            meta_row.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT)
+                            mlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            mlp.topMargin = dp(4)
+
                             unread = int(t.get("unread") or 0)
                             if unread > 0:
                                 ub = TextView(activity)
                                 ub.setText(str(unread if unread < 999 else "999+"))
                                 ub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
                                 ub.setTypeface(Typeface.DEFAULT_BOLD)
-                                ub.setTextColor(colors["unread_text"])
-                                ub.setBackground(make_round_bg(colors["unread_bg"], 10))
-                                ub.setPadding(dp(7), dp(2.5), dp(7), dp(2.5))
-                                ulp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                                ulp.leftMargin = dp(6)
-                                card.addView(ub, ulp)
+                                ub.setTextColor(pal["unread_text"])
+                                ub.setBackground(make_round_bg(pal["unread_bg"], 9.5))
+                                ub.setPadding(dp(6.5), dp(1.5), dp(6.5), dp(1.5))
+                                meta_row.addView(ub)
 
-                            pin_btn = TextView(activity)
-                            pin_btn.setText("📌" if is_local_pin else "📍")
-                            pin_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
-                            pin_btn.setPadding(dp(7), dp(4), dp(5), dp(4))
+                            if is_local_pin:
+                                pin_iv = ImageView(activity)
+                                pin_iv.setImageBitmap(make_vector_icon("pin", 14, pal["accent"]))
+                                pilp = LinearLayout.LayoutParams(dp(14), dp(14))
+                                pilp.leftMargin = dp(5) if unread > 0 else 0
+                                meta_row.addView(pin_iv, pilp)
 
-                            def toggle_pin(_v, topic_id=tid):
-                                plist = [int(x) for x in (cfg.get("pinned_ids") or [])]
-                                if topic_id in plist:
-                                    plist.remove(topic_id)
-                                else:
-                                    plist.insert(0, topic_id)
-                                cfg["pinned_ids"] = plist
-                                self._save_store()
-                                render_tabs()
-                                render_list()
+                            if meta_row.getChildCount() > 0:
+                                right.addView(meta_row, mlp)
+                            row.addView(right, rlp)
 
-                            pin_btn.setOnClickListener(OnClickListener(toggle_pin))
-                            card.addView(pin_btn)
-
-                            more_btn = TextView(activity)
-                            more_btn.setText("⋯")
-                            more_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
-                            more_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                            more_btn.setTextColor(colors["subtext"])
-                            more_btn.setPadding(dp(5), dp(4), dp(4), dp(4))
-                            more_btn.setOnClickListener(
-                                OnClickListener(
-                                    lambda _v, item=t: self._open_topic_action_sheet(
-                                        activity, colors, cfg, item, lambda: (render_tabs(), render_list())
-                                    )
-                                )
-                            )
-                            card.addView(more_btn)
-
-                        def on_tap_topic(_v, item=t, topic_id=tid):
+                        def on_tap(_v, item=t, topic_id=tid):
                             if state["batch_mode"]:
                                 if topic_id in state["batch_ids"]:
                                     state["batch_ids"].discard(topic_id)
                                 else:
                                     state["batch_ids"].add(topic_id)
-                                update_batch_bar()
-                                render_list()
+                                on_state_changed()
                                 return
                             sheet.dismiss()
                             self._open_topic_chat(parent_frag, chat_id, item)
 
-                        card.setOnClickListener(OnClickListener(on_tap_topic))
-                        card.setOnLongClickListener(
+                        row.setOnClickListener(OnClickListener(on_tap))
+                        row.setOnLongClickListener(
                             SimpleLongClickListener(
                                 lambda _v, item=t: self._open_topic_action_sheet(
-                                    activity, colors, cfg, item, lambda: (render_tabs(), render_list())
+                                    activity, pal, cfg, item, lambda: rebuild_shell()
                                 )
                             )
                         )
-                        list_box.addView(card, clp)
+                        list_box.addView(row)
+                        list_box.addView(self._make_hairline(activity, pal, 12 if compact else 70))
 
-                def on_toggle_batch(_v):
-                    state["batch_mode"] = not state["batch_mode"]
-                    state["batch_ids"] = set()
-                    update_batch_bar()
-                    render_list()
+                def build_batch_footer(on_refresh_all) -> LinearLayout:
+                    bar = LinearLayout(activity)
+                    bar.setOrientation(LinearLayout.HORIZONTAL)
+                    bar.setGravity(Gravity.CENTER_VERTICAL)
+                    bar.setBackgroundColor(pal["strip_bg"])
+                    bar.setPadding(dp(14), dp(10), dp(14), dp(10))
 
-                def on_batch_pin(_v):
-                    if not state["batch_ids"]:
-                        self._toast_info("请先勾选要置顶的话题")
-                        return
-                    plist = [int(x) for x in (cfg.get("pinned_ids") or [])]
-                    for tid in sorted(state["batch_ids"]):
-                        if tid not in plist:
-                            plist.insert(0, tid)
-                    cfg["pinned_ids"] = plist
-                    self._save_store()
-                    cnt = len(state["batch_ids"])
-                    state["batch_mode"] = False
-                    state["batch_ids"] = set()
-                    update_batch_bar()
-                    render_tabs()
-                    render_list()
-                    self._toast_success(f"已批量置顶 {cnt} 个话题")
+                    info_tv = TextView(activity)
+                    info_tv.setText(f"已选 {len(state['batch_ids'])} 个话题")
+                    info_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+                    info_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    info_tv.setTextColor(pal["text"])
+                    info_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    bar.addView(info_tv)
 
-                def on_batch_move(_v):
-                    if not state["batch_ids"]:
-                        self._toast_info("请先勾选要归类的话题")
-                        return
-                    self._open_batch_assign_sheet(
-                        activity,
-                        colors,
-                        cfg,
-                        set(state["batch_ids"]),
-                        on_done=lambda: (
-                            state.__setitem__("batch_mode", False),
-                            state.__setitem__("batch_ids", set()),
-                            update_batch_bar(),
-                            render_tabs(),
-                            render_list(),
-                        ),
+                    pin_b = TextView(activity)
+                    pin_b.setText("置顶")
+                    pin_b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                    pin_b.setTypeface(Typeface.DEFAULT_BOLD)
+                    pin_b.setTextColor(pal["accent"])
+                    pin_b.setBackground(make_round_bg(pal["accent_soft"], 9))
+                    pin_b.setPadding(dp(12), dp(7), dp(12), dp(7))
+                    plp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    plp.rightMargin = dp(8)
+
+                    def do_batch_pin(_v):
+                        if not state["batch_ids"]:
+                            self._toast_info("请先勾选话题")
+                            return
+                        plist = [int(x) for x in (cfg.get("pinned_ids") or [])]
+                        for tid in sorted(state["batch_ids"]):
+                            if tid not in plist:
+                                plist.insert(0, tid)
+                        cfg["pinned_ids"] = plist
+                        self._save_store()
+                        c = len(state["batch_ids"])
+                        state["batch_mode"] = False
+                        state["batch_ids"] = set()
+                        on_refresh_all()
+                        self._toast_success(f"已批量置顶 {c} 个话题")
+
+                    pin_b.setOnClickListener(OnClickListener(do_batch_pin))
+                    bar.addView(pin_b, plp)
+
+                    mv_b = TextView(activity)
+                    mv_b.setText("移入文件夹")
+                    mv_b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                    mv_b.setTypeface(Typeface.DEFAULT_BOLD)
+                    mv_b.setTextColor(pal["accent_text"])
+                    mv_b.setBackground(make_round_bg(pal["accent"], 9))
+                    mv_b.setPadding(dp(13), dp(7), dp(13), dp(7))
+
+                    def do_batch_move(_v):
+                        if not state["batch_ids"]:
+                            self._toast_info("请先勾选话题")
+                            return
+                        self._open_batch_assign_sheet(
+                            activity,
+                            pal,
+                            cfg,
+                            set(state["batch_ids"]),
+                            on_done=lambda: (
+                                state.__setitem__("batch_mode", False),
+                                state.__setitem__("batch_ids", set()),
+                                on_refresh_all(),
+                            ),
+                        )
+
+                    mv_b.setOnClickListener(OnClickListener(do_batch_move))
+                    bar.addView(mv_b)
+                    return bar
+
+                # -------------------- Plan A: Telegram Native Top Tabs --------------------
+                def build_plan_a() -> LinearLayout:
+                    root = LinearLayout(activity)
+                    root.setOrientation(LinearLayout.VERTICAL)
+
+                    # Clean Native App Bar
+                    top = LinearLayout(activity)
+                    top.setOrientation(LinearLayout.HORIZONTAL)
+                    top.setGravity(Gravity.CENTER_VERTICAL)
+                    top.setPadding(dp(16), dp(12), dp(8), dp(6))
+
+                    title_tv = TextView(activity)
+                    title_tv.setText(str(cfg.get("title") or chat_title or "话题夹"))
+                    title_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18.5)
+                    title_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    title_tv.setTextColor(pal["text"])
+                    title_tv.setSingleLine(True)
+                    title_tv.setEllipsize(TextUtils.TruncateAt.END)
+                    top.addView(title_tv)
+
+                    cnt_tv = TextView(activity)
+                    cnt_tv.setText(f"  {len(state['topics'])}")
+                    cnt_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+                    cnt_tv.setTextColor(pal["subtext"])
+                    cnt_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    top.addView(cnt_tv)
+
+                    top.addView(
+                        self._make_icon_btn(
+                            activity,
+                            "search",
+                            pal["accent"] if state["search_open"] else pal["subtext"],
+                            19,
+                            36,
+                            lambda _v: (state.__setitem__("search_open", not state["search_open"]), rebuild_shell()),
+                        )
                     )
-
-                def on_sort(_v):
-                    self._sort_idx = (self._sort_idx + 1) % len(SORT_MODES)
-                    sort_btn.setText(SORT_MODES[self._sort_idx][1])
-                    render_list()
-
-                def on_refresh(_v):
-                    state["topics"] = self._fetch_topics(chat_id)
-                    render_tabs()
-                    render_list()
-                    self._toast_info(f"已刷新，共 {len(state['topics'])} 个话题")
-
-                batch_btn.setOnClickListener(OnClickListener(on_toggle_batch))
-                batch_pin_btn.setOnClickListener(OnClickListener(on_batch_pin))
-                batch_move_btn.setOnClickListener(OnClickListener(on_batch_move))
-                search_et.addTextChangedListener(SimpleTextWatcher(lambda s: (state.__setitem__("query", s), render_list())))
-                sort_btn.setOnClickListener(OnClickListener(on_sort))
-                ref_btn.setOnClickListener(OnClickListener(on_refresh))
-                mig_btn.setOnClickListener(
-                    OnClickListener(
-                        lambda _v: self._open_backup_sheet(activity, colors, lambda: (render_tabs(), render_list()))
+                    top.addView(
+                        self._make_icon_btn(
+                            activity,
+                            "layout_rail",
+                            pal["subtext"],
+                            19,
+                            36,
+                            lambda _v: (state.__setitem__("layout", self._toggle_layout_mode()), rebuild_shell()),
+                        )
                     )
-                )
+                    top.addView(
+                        self._make_icon_btn(
+                            activity,
+                            "batch",
+                            pal["accent"] if state["batch_mode"] else pal["subtext"],
+                            18,
+                            36,
+                            lambda _v: (state.__setitem__("batch_mode", not state["batch_mode"]), state.__setitem__("batch_ids", set()), rebuild_shell()),
+                        )
+                    )
+                    top.addView(self._make_icon_btn(activity, "more", pal["subtext"], 19, 34, lambda _v: open_overflow_menu()))
+                    top.addView(self._make_icon_btn(activity, "close", pal["subtext"], 18, 36, lambda _v: sheet.dismiss()))
+                    root.addView(top)
 
-                render_tabs()
-                render_list()
+                    # Expandable Search Bar
+                    list_box = LinearLayout(activity)
+                    list_box.setOrientation(LinearLayout.VERTICAL)
 
-                sheet.setCustomView(root)
+                    if state["search_open"]:
+                        s_wrap = FrameLayout(activity)
+                        s_wrap.setPadding(dp(16), dp(2), dp(16), dp(8))
+                        s_et = self._make_edit_text(activity, pal, "搜索话题名、备注或最新内容...", state["query"])
+                        s_et.addTextChangedListener(SimpleTextWatcher(lambda s: (state.__setitem__("query", s), populate_topic_list(list_box, False, lambda: rebuild_shell()))))
+                        s_wrap.addView(s_et)
+                        root.addView(s_wrap)
+
+                    # Classic Telegram Underline Tabs
+                    tabs_scroll = HorizontalScrollView(activity)
+                    tabs_scroll.setHorizontalScrollBarEnabled(False)
+                    tabs_row = LinearLayout(activity)
+                    tabs_row.setOrientation(LinearLayout.HORIZONTAL)
+                    tabs_row.setPadding(dp(12), 0, dp(12), 0)
+                    tabs_scroll.addView(tabs_row)
+
+                    topics = state["topics"]
+                    aliases = cfg.get("aliases") or {}
+                    folders = cfg.get("folders") or []
+                    unread_total = sum(1 for t in topics if int(t.get("unread") or 0) > 0)
+
+                    tab_defs = [
+                        ("all", "全部", 0),
+                        ("pinned", "置顶", len(cfg.get("pinned_ids") or [])),
+                        ("unread", "未读", unread_total),
+                        ("unclassified", "未分类", 0),
+                    ]
+                    for f in folders:
+                        f_unread = sum(
+                            1
+                            for t in topics
+                            if int(t.get("unread") or 0) > 0
+                            and self._topic_matches_folder(t, f, str(aliases.get(str(t["id"]), "") or ""))
+                        )
+                        tab_defs.append((str(f["id"]), str(f["name"]), f_unread))
+
+                    for tid, lbl, badge_num in tab_defs:
+                        is_sel = state["tab"] == tid
+                        col = LinearLayout(activity)
+                        col.setOrientation(LinearLayout.VERTICAL)
+                        col.setGravity(Gravity.CENTER_HORIZONTAL)
+                        col.setPadding(dp(10), dp(8), dp(10), 0)
+
+                        lbl_row = LinearLayout(activity)
+                        lbl_row.setOrientation(LinearLayout.HORIZONTAL)
+                        lbl_row.setGravity(Gravity.CENTER_VERTICAL)
+
+                        tv = TextView(activity)
+                        tv.setText(lbl)
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
+                        tv.setTypeface(Typeface.DEFAULT_BOLD if is_sel else Typeface.DEFAULT)
+                        tv.setTextColor(pal["accent"] if is_sel else pal["subtext"])
+                        lbl_row.addView(tv)
+
+                        if badge_num > 0:
+                            b = TextView(activity)
+                            b.setText(str(badge_num if badge_num < 99 else "99+"))
+                            b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
+                            b.setTypeface(Typeface.DEFAULT_BOLD)
+                            if tid == "pinned":
+                                b.setTextColor(pal["accent"])
+                                b.setBackground(make_round_bg(pal["accent_soft"], 8))
+                            else:
+                                b.setTextColor(pal["unread_text"])
+                                b.setBackground(make_round_bg(pal["accent"] if is_sel else pal["unread_muted"], 8))
+                            b.setPadding(dp(5.5), dp(1), dp(5.5), dp(1))
+                            blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            blp.leftMargin = dp(4)
+                            lbl_row.addView(b, blp)
+
+                        col.addView(lbl_row)
+
+                        ind = View(activity)
+                        ind.setBackground(make_round_bg(pal["accent"] if is_sel else Color.TRANSPARENT, 1.5))
+                        ilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3))
+                        ilp.topMargin = dp(8)
+                        col.addView(ind, ilp)
+
+                        col.setOnClickListener(OnClickListener(lambda _v, x=tid: (state.__setitem__("tab", x), rebuild_shell())))
+                        if tid not in ("all", "pinned", "unread", "unclassified"):
+                            col.setOnLongClickListener(SimpleLongClickListener(lambda _v, fid=tid: launch_editor(fid)))
+                        tabs_row.addView(col)
+
+                    # Clean vector '+' button at end of tabs
+                    tabs_row.addView(self._make_icon_btn(activity, "plus", pal["accent"], 18, 38, lambda _v: launch_editor(None)))
+                    root.addView(tabs_scroll)
+                    root.addView(self._make_hairline(activity, pal))
+
+                    # Subtle Sort Strip
+                    strip = LinearLayout(activity)
+                    strip.setOrientation(LinearLayout.HORIZONTAL)
+                    strip.setGravity(Gravity.CENTER_VERTICAL)
+                    strip.setBackgroundColor(pal["strip_bg"])
+                    strip.setPadding(dp(16), dp(7), dp(16), dp(7))
+
+                    _, _, active_folder = compute_filtered_topics()
+                    info_str = f"长按「{active_folder['name']}」标签可编辑" if active_folder is not None else f"本地置顶 {len(cfg.get('pinned_ids') or [])} · 长按话题管理"
+                    s_left = TextView(activity)
+                    s_left.setText(info_str)
+                    s_left.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+                    s_left.setTextColor(pal["subtext"])
+                    s_left.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    strip.addView(s_left)
+
+                    s_right = TextView(activity)
+                    s_right.setText(SORT_MODES[self._sort_idx][1] + " ▾")
+                    s_right.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+                    s_right.setTypeface(Typeface.DEFAULT_BOLD)
+                    s_right.setTextColor(pal["accent"])
+                    s_right.setOnClickListener(
+                        OnClickListener(lambda _v: (setattr(self, "_sort_idx", (self._sort_idx + 1) % len(SORT_MODES)), rebuild_shell()))
+                    )
+                    strip.addView(s_right)
+                    root.addView(strip)
+
+                    # Scrollable Edge-to-Edge List
+                    sc = ScrollView(activity)
+                    try:
+                        sc.setNestedScrollingEnabled(True)
+                        sc.setFillViewport(True)
+                    except Exception:
+                        pass
+                    sc.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0))
+                    sc.addView(list_box)
+                    populate_topic_list(list_box, False, lambda: rebuild_shell())
+                    root.addView(sc)
+
+                    if state["batch_mode"]:
+                        root.addView(self._make_hairline(activity, pal))
+                        root.addView(build_batch_footer(lambda: rebuild_shell()))
+
+                    return root
+
+                # -------------------- Plan D: Left Vertical Navigation Rail --------------------
+                def build_plan_d() -> LinearLayout:
+                    outer = LinearLayout(activity)
+                    outer.setOrientation(LinearLayout.HORIZONTAL)
+
+                    # Left 72dp Vertical Rail
+                    rail_scroll = ScrollView(activity)
+                    rail_scroll.setVerticalScrollBarEnabled(False)
+                    rail_scroll.setBackgroundColor(pal["rail_bg"])
+                    rail_scroll.setLayoutParams(LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.MATCH_PARENT))
+
+                    rail = LinearLayout(activity)
+                    rail.setOrientation(LinearLayout.VERTICAL)
+                    rail.setGravity(Gravity.CENTER_HORIZONTAL)
+                    rail.setPadding(0, dp(14), 0, dp(18))
+                    rail_scroll.addView(rail)
+
+                    topics = state["topics"]
+                    aliases = cfg.get("aliases") or {}
+                    folders = cfg.get("folders") or []
+                    unread_total = sum(1 for t in topics if int(t.get("unread") or 0) > 0)
+
+                    def add_rail_tile(tid: str, short_lbl: str, badge_num: int = 0, is_custom: bool = False):
+                        is_sel = state["tab"] == tid
+                        wrap = FrameLayout(activity)
+                        wlp = LinearLayout.LayoutParams(dp(72), dp(52))
+                        wlp.bottomMargin = dp(6)
+
+                        if is_sel:
+                            ind = View(activity)
+                            ind.setBackground(make_round_bg(pal["accent"], 2))
+                            ilp = FrameLayout.LayoutParams(dp(3.5), dp(26))
+                            ilp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL
+                            wrap.addView(ind, ilp)
+
+                        tile = TextView(activity)
+                        tile.setText(short_lbl[:2])
+                        tile.setGravity(Gravity.CENTER)
+                        tile.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                        tile.setTypeface(Typeface.DEFAULT_BOLD)
+                        tile.setTextColor(pal["accent_text"] if is_sel else pal["text"])
+                        tile.setBackground(
+                            make_round_bg(
+                                pal["accent"] if is_sel else pal["bg"],
+                                14,
+                                0 if is_sel else pal["border"],
+                                0 if is_sel else 0.8,
+                            )
+                        )
+                        tlp = FrameLayout.LayoutParams(dp(44), dp(44))
+                        tlp.gravity = Gravity.CENTER
+                        wrap.addView(tile, tlp)
+
+                        if badge_num > 0:
+                            bd = TextView(activity)
+                            bd.setText(str(badge_num if badge_num < 99 else "99"))
+                            bd.setGravity(Gravity.CENTER)
+                            bd.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5)
+                            bd.setTypeface(Typeface.DEFAULT_BOLD)
+                            bd.setTextColor(Color.WHITE)
+                            bd.setBackground(make_round_bg(pal["rail_badge"], 8))
+                            bd.setPadding(dp(4.5), dp(1), dp(4.5), dp(1))
+                            blp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+                            blp.gravity = Gravity.TOP | Gravity.RIGHT
+                            blp.rightMargin = dp(8)
+                            blp.topMargin = dp(1)
+                            wrap.addView(bd, blp)
+
+                        wrap.setOnClickListener(OnClickListener(lambda _v, x=tid: (state.__setitem__("tab", x), rebuild_shell())))
+                        if is_custom:
+                            wrap.setOnLongClickListener(SimpleLongClickListener(lambda _v, fid=tid: launch_editor(fid)))
+                        rail.addView(wrap, wlp)
+
+                    add_rail_tile("all", "全部", 0)
+                    add_rail_tile("pinned", "置顶", 0)
+                    add_rail_tile("unread", "未读", unread_total)
+
+                    sep = View(activity)
+                    sep.setBackgroundColor(pal["border"])
+                    slp = LinearLayout.LayoutParams(dp(28), dp(1.5))
+                    slp.topMargin = dp(4)
+                    slp.bottomMargin = dp(10)
+                    rail.addView(sep, slp)
+
+                    for f in folders:
+                        f_unread = sum(
+                            1
+                            for t in topics
+                            if int(t.get("unread") or 0) > 0
+                            and self._topic_matches_folder(t, f, str(aliases.get(str(t["id"]), "") or ""))
+                        )
+                        add_rail_tile(str(f["id"]), str(f["name"]), f_unread, is_custom=True)
+
+                    add_rail_tile("unclassified", "未分", 0)
+
+                    # Add folder button in rail
+                    add_box = FrameLayout(activity)
+                    add_box.setBackground(make_round_bg(Color.TRANSPARENT, 14, pal["border"], 1.2))
+                    add_iv = ImageView(activity)
+                    add_iv.setImageBitmap(make_vector_icon("plus", 18, pal["accent"]))
+                    ailp = FrameLayout.LayoutParams(dp(18), dp(18))
+                    ailp.gravity = Gravity.CENTER
+                    add_box.addView(add_iv, ailp)
+                    ab_lp = LinearLayout.LayoutParams(dp(44), dp(44))
+                    ab_lp.topMargin = dp(4)
+                    add_box.setOnClickListener(OnClickListener(lambda _v: launch_editor(None)))
+                    rail.addView(add_box, ab_lp)
+
+                    outer.addView(rail_scroll)
+
+                    # Vertical divider between rail and content
+                    vdiv = View(activity)
+                    vdiv.setBackgroundColor(pal["divider"])
+                    outer.addView(vdiv, LinearLayout.LayoutParams(1, LinearLayout.LayoutParams.MATCH_PARENT))
+
+                    # Right Main Content Column
+                    main = LinearLayout(activity)
+                    main.setOrientation(LinearLayout.VERTICAL)
+                    main.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0))
+
+                    filtered, _, active_folder = compute_filtered_topics()
+                    tab_titles = {"all": "全部话题", "pinned": "本地置顶", "unread": "未读话题", "unclassified": "未分类"}
+                    active_title = str(active_folder["name"]) if active_folder is not None else tab_titles.get(state["tab"], "全部话题")
+
+                    r_hdr = LinearLayout(activity)
+                    r_hdr.setOrientation(LinearLayout.HORIZONTAL)
+                    r_hdr.setGravity(Gravity.CENTER_VERTICAL)
+                    r_hdr.setPadding(dp(12), dp(12), dp(6), dp(6))
+
+                    r_tbox = LinearLayout(activity)
+                    r_tbox.setOrientation(LinearLayout.VERTICAL)
+                    r_tbox.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+
+                    r_t1 = TextView(activity)
+                    r_t1.setText(active_title)
+                    r_t1.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17)
+                    r_t1.setTypeface(Typeface.DEFAULT_BOLD)
+                    r_t1.setTextColor(pal["text"])
+                    r_t1.setSingleLine(True)
+                    r_tbox.addView(r_t1)
+
+                    r_t2 = TextView(activity)
+                    r_t2.setText(f"{cfg.get('title') or chat_title} · {len(filtered)} 项")
+                    r_t2.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                    r_t2.setTextColor(pal["subtext"])
+                    r_t2.setSingleLine(True)
+                    r_tbox.addView(r_t2)
+                    r_hdr.addView(r_tbox)
+
+                    r_hdr.addView(
+                        self._make_icon_btn(
+                            activity,
+                            "layout_tabs",
+                            pal["subtext"],
+                            18,
+                            34,
+                            lambda _v: (state.__setitem__("layout", self._toggle_layout_mode()), rebuild_shell()),
+                        )
+                    )
+                    r_hdr.addView(
+                        self._make_icon_btn(
+                            activity,
+                            "batch",
+                            pal["accent"] if state["batch_mode"] else pal["subtext"],
+                            17,
+                            34,
+                            lambda _v: (state.__setitem__("batch_mode", not state["batch_mode"]), state.__setitem__("batch_ids", set()), rebuild_shell()),
+                        )
+                    )
+                    r_hdr.addView(self._make_icon_btn(activity, "more", pal["subtext"], 18, 32, lambda _v: open_overflow_menu()))
+                    r_hdr.addView(self._make_icon_btn(activity, "close", pal["subtext"], 17, 34, lambda _v: sheet.dismiss()))
+                    main.addView(r_hdr)
+
+                    # Compact Search + Sort Row
+                    list_box = LinearLayout(activity)
+                    list_box.setOrientation(LinearLayout.VERTICAL)
+
+                    s_row = LinearLayout(activity)
+                    s_row.setOrientation(LinearLayout.HORIZONTAL)
+                    s_row.setGravity(Gravity.CENTER_VERTICAL)
+                    s_row.setPadding(dp(12), dp(2), dp(12), dp(8))
+
+                    s_et = self._make_edit_text(activity, pal, f"在「{active_title}」内搜索...", state["query"])
+                    s_et.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    s_et.addTextChangedListener(SimpleTextWatcher(lambda s: (state.__setitem__("query", s), populate_topic_list(list_box, True, lambda: rebuild_shell()))))
+                    s_row.addView(s_et)
+
+                    sort_tv = TextView(activity)
+                    sort_tv.setText(SORT_MODES[self._sort_idx][1])
+                    sort_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                    sort_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                    sort_tv.setTextColor(pal["accent"])
+                    sort_tv.setPadding(dp(8), dp(6), dp(2), dp(6))
+                    sort_tv.setOnClickListener(
+                        OnClickListener(lambda _v: (setattr(self, "_sort_idx", (self._sort_idx + 1) % len(SORT_MODES)), rebuild_shell()))
+                    )
+                    s_row.addView(sort_tv)
+                    main.addView(s_row)
+                    main.addView(self._make_hairline(activity, pal))
+
+                    sc = ScrollView(activity)
+                    try:
+                        sc.setNestedScrollingEnabled(True)
+                        sc.setFillViewport(True)
+                    except Exception:
+                        pass
+                    sc.setLayoutParams(LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0))
+                    sc.addView(list_box)
+                    populate_topic_list(list_box, True, lambda: rebuild_shell())
+                    main.addView(sc)
+
+                    if state["batch_mode"]:
+                        main.addView(self._make_hairline(activity, pal))
+                        main.addView(build_batch_footer(lambda: rebuild_shell()))
+
+                    outer.addView(main)
+                    return outer
+
+                def rebuild_shell():
+                    shell.removeAllViews()
+                    view = build_plan_d() if state["layout"] == "rail" else build_plan_a()
+                    shell.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+                rebuild_shell()
+                sheet.setCustomView(shell)
                 sheet.show()
 
                 if resume_draft is not None:
@@ -1384,7 +1819,7 @@ class TopicFoldersPlugin(BasePlugin):
 
     # ==================== Batch Move to Folder Sheet ====================
 
-    def _open_batch_assign_sheet(self, activity, colors, cfg: Dict[str, Any], picked_ids: Set[int], on_done):
+    def _open_batch_assign_sheet(self, activity, pal, cfg: Dict[str, Any], picked_ids: Set[int], on_done):
         try:
             folders = cfg.setdefault("folders", [])
             sheet = BottomSheet(activity, True)
@@ -1392,33 +1827,33 @@ class TopicFoldersPlugin(BasePlugin):
 
             root = LinearLayout(activity)
             root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
+            root.setBackground(make_sheet_bg(pal["bg"]))
             root.setPadding(dp(16), dp(14), dp(16), dp(18))
 
             hdr = TextView(activity)
-            hdr.setText(f"📂 将已选 {len(picked_ids)} 个话题移入文件夹")
-            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
+            hdr.setText(f"将已选 {len(picked_ids)} 个话题移入文件夹")
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
             hdr.setTypeface(Typeface.DEFAULT_BOLD)
-            hdr.setTextColor(colors["text"])
+            hdr.setTextColor(pal["text"])
             hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             hlp.bottomMargin = dp(10)
             root.addView(hdr, hlp)
 
             if not folders:
                 emp = TextView(activity)
-                emp.setText("还没有自定义文件夹，可在下方直接输入名称一键新建并归类：")
-                emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                emp.setTextColor(colors["subtext"])
+                emp.setText("还没有自定义文件夹，可在下方直接输入名称新建并归入：")
+                emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                emp.setTextColor(pal["subtext"])
                 root.addView(emp)
             else:
                 for f in folders:
                     row = TextView(activity)
-                    row.setText(f"📁  {f.get('name')}（当前 {len(f.get('topic_ids') or [])} 个）")
-                    row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+                    row.setText(f"{f.get('name')}  ({len(f.get('topic_ids') or [])})")
+                    row.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
                     row.setTypeface(Typeface.DEFAULT_BOLD)
-                    row.setTextColor(colors["text"])
-                    row.setBackground(make_round_bg(colors["card"], 10, colors["border"], 0.9))
-                    row.setPadding(dp(12), dp(10), dp(12), dp(10))
+                    row.setTextColor(pal["text"])
+                    row.setBackground(make_round_bg(pal["surface"], 11))
+                    row.setPadding(dp(14), dp(11), dp(14), dp(11))
                     rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                     rlp.bottomMargin = dp(7)
 
@@ -1429,7 +1864,7 @@ class TopicFoldersPlugin(BasePlugin):
                         self._save_store()
                         sheet.dismiss()
                         on_done()
-                        self._toast_success(f"已将 {len(picked_ids)} 个话题归入「{folder.get('name')}」")
+                        self._toast_success(f"已归入「{folder.get('name')}」")
 
                     row.setOnClickListener(OnClickListener(assign_to))
                     root.addView(row, rlp)
@@ -1438,35 +1873,28 @@ class TopicFoldersPlugin(BasePlugin):
             new_row.setOrientation(LinearLayout.HORIZONTAL)
             new_row.setGravity(Gravity.CENTER_VERTICAL)
             nrlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            nrlp.topMargin = dp(6)
+            nrlp.topMargin = dp(8)
 
-            new_et = self._make_edit_text(activity, colors, "或输入新文件夹名并直接归入...")
+            new_et = self._make_edit_text(activity, pal, "或输入新文件夹名并直接归入...")
             new_et.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
             new_row.addView(new_et)
 
             new_btn = TextView(activity)
             new_btn.setText("新建归入")
-            new_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+            new_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
             new_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            new_btn.setTextColor(colors["accent_text"])
-            new_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-            new_btn.setPadding(dp(12), dp(9), dp(12), dp(9))
+            new_btn.setTextColor(pal["accent_text"])
+            new_btn.setBackground(make_round_bg(pal["accent"], 10))
+            new_btn.setPadding(dp(14), dp(9), dp(14), dp(9))
             nblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            nblp.leftMargin = dp(6)
+            nblp.leftMargin = dp(8)
 
             def create_and_assign(_v):
                 nm = str(new_et.getText().toString()).strip()
                 if not nm:
                     self._toast_info("请输入文件夹名")
                     return
-                folders.append(
-                    {
-                        "id": f"f_{int(time.time() * 1000)}",
-                        "name": nm,
-                        "keywords": [],
-                        "topic_ids": sorted(picked_ids),
-                    }
-                )
+                folders.append({"id": f"f_{int(time.time() * 1000)}", "name": nm, "keywords": [], "topic_ids": sorted(picked_ids)})
                 self._save_store()
                 sheet.dismiss()
                 on_done()
@@ -1481,12 +1909,12 @@ class TopicFoldersPlugin(BasePlugin):
         except Exception as e:
             self._toast_error(f"批量归类失败: {e}")
 
-    # ==================== Full-Screen Folder Editor (Search / Preview-Return / Reorder) ====================
+    # ==================== Full-Screen Folder Editor ====================
 
     def _open_folder_editor(
         self,
         activity,
-        colors,
+        pal,
         parent_frag,
         chat_id: int,
         chat_title: str,
@@ -1511,22 +1939,20 @@ class TopicFoldersPlugin(BasePlugin):
 
             root = LinearLayout(activity)
             root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
-            root.setPadding(dp(15), dp(12), dp(15), dp(14))
+            root.setBackground(make_sheet_bg(pal["bg"]))
             root.setLayoutParams(FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, panel_h))
 
-            # Top Header + Order buttons + Close
+            # Clean Top Header
             hdr_row = LinearLayout(activity)
             hdr_row.setOrientation(LinearLayout.HORIZONTAL)
             hdr_row.setGravity(Gravity.CENTER_VERTICAL)
-            hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            hlp.bottomMargin = dp(9)
+            hdr_row.setPadding(dp(16), dp(12), dp(8), dp(8))
 
             hdr = TextView(activity)
-            hdr.setText("✏️ 编辑话题文件夹" if editing else "➕ 新建话题文件夹")
-            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5)
+            hdr.setText("编辑文件夹" if editing else "新建文件夹")
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18)
             hdr.setTypeface(Typeface.DEFAULT_BOLD)
-            hdr.setTextColor(colors["text"])
+            hdr.setTextColor(pal["text"])
             hdr.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
             hdr_row.addView(hdr)
 
@@ -1540,31 +1966,19 @@ class TopicFoldersPlugin(BasePlugin):
                         folders[idx], folders[new_idx] = folders[new_idx], folders[idx]
                         self._save_store()
                         on_done()
-                        self._toast_info("已调整文件夹位置")
+                        self._toast_info("已调整文件夹顺序")
 
-                for lbl, dlt in (("◀", -1), ("▶", 1)):
-                    mv = TextView(activity)
-                    mv.setText(lbl)
-                    mv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-                    mv.setTypeface(Typeface.DEFAULT_BOLD)
-                    mv.setTextColor(colors["text"])
-                    mv.setBackground(make_round_bg(colors["card"], 8, colors["border"], 0.8))
-                    mv.setPadding(dp(9), dp(5), dp(9), dp(5))
-                    mlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    mlp.rightMargin = dp(5)
-                    mv.setOnClickListener(OnClickListener(lambda _v, d=dlt: move_folder(d)))
-                    hdr_row.addView(mv, mlp)
+                hdr_row.addView(self._make_icon_btn(activity, "left", pal["subtext"], 17, 34, lambda _v: move_folder(-1)))
+                hdr_row.addView(self._make_icon_btn(activity, "chevron", pal["subtext"], 17, 34, lambda _v: move_folder(1)))
 
-            cls_btn = TextView(activity)
-            cls_btn.setText("✕")
-            cls_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-            cls_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            cls_btn.setTextColor(colors["subtext"])
-            cls_btn.setBackground(make_round_bg(colors["card"], 8, colors["border"], 0.8))
-            cls_btn.setPadding(dp(10), dp(5), dp(10), dp(5))
-            cls_btn.setOnClickListener(OnClickListener(lambda _v: sheet.dismiss()))
-            hdr_row.addView(cls_btn)
-            root.addView(hdr_row, hlp)
+            hdr_row.addView(self._make_icon_btn(activity, "close", pal["subtext"], 18, 36, lambda _v: sheet.dismiss()))
+            root.addView(hdr_row)
+            root.addView(self._make_hairline(activity, pal))
+
+            # Inputs area
+            form = LinearLayout(activity)
+            form.setOrientation(LinearLayout.VERTICAL)
+            form.setPadding(dp(16), dp(12), dp(16), dp(8))
 
             init_name = str(draft.get("name") or "") if draft else (str(editing.get("name") or "") if editing else "")
             init_kw = str(draft.get("keywords_raw") or "") if draft else (", ".join(editing.get("keywords") or []) if editing else "")
@@ -1574,22 +1988,20 @@ class TopicFoldersPlugin(BasePlugin):
                 else (set(int(x) for x in (editing.get("topic_ids") or [])) if editing else set())
             )
 
-            name_et = self._make_edit_text(activity, colors, "文件夹名称（如：ST直播 / 常看）", init_name)
-            root.addView(name_et)
+            name_et = self._make_edit_text(activity, pal, "文件夹名称", init_name)
+            form.addView(name_et)
 
-            kw_et = self._make_edit_text(activity, colors, "自动归类关键词（逗号分隔，可选，如：ST, 直播）", init_kw)
+            kw_et = self._make_edit_text(activity, pal, "自动归类关键词（逗号分隔，可选）", init_kw)
             klp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            klp.topMargin = dp(7)
-            root.addView(kw_et, klp)
+            klp.topMargin = dp(8)
+            form.addView(kw_et, klp)
 
             kw_hit_tv = TextView(activity)
-            kw_hit_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
-            kw_hit_tv.setTextColor(colors["green_text"])
+            kw_hit_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             khlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            khlp.topMargin = dp(4)
-            root.addView(kw_hit_tv, khlp)
+            khlp.topMargin = dp(5)
+            form.addView(kw_hit_tv, khlp)
 
-            # Filter row inside editor: Search + Only Unclassified + Select All / Clear
             ed_state = {
                 "query": str(draft.get("query") or "") if draft else "",
                 "only_unclassified": bool(draft.get("only_unclassified", False)) if draft else False,
@@ -1599,53 +2011,53 @@ class TopicFoldersPlugin(BasePlugin):
             f_row.setOrientation(LinearLayout.HORIZONTAL)
             f_row.setGravity(Gravity.CENTER_VERTICAL)
             frlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            frlp.topMargin = dp(7)
+            frlp.topMargin = dp(8)
 
-            ed_search = self._make_edit_text(activity, colors, "筛选话题...", ed_state["query"])
+            ed_search = self._make_edit_text(activity, pal, "筛选话题...", ed_state["query"])
             ed_search.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
             f_row.addView(ed_search)
 
             uncls_btn = TextView(activity)
-            uncls_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+            uncls_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             uncls_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            uncls_btn.setPadding(dp(9), dp(8), dp(9), dp(8))
+            uncls_btn.setPadding(dp(11), dp(8), dp(11), dp(8))
             ulp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            ulp.leftMargin = dp(6)
+            ulp.leftMargin = dp(8)
             f_row.addView(uncls_btn, ulp)
-            root.addView(f_row, frlp)
+            form.addView(f_row, frlp)
+            root.addView(form)
 
+            # Subtle control strip
             ctrl_bar = LinearLayout(activity)
             ctrl_bar.setOrientation(LinearLayout.HORIZONTAL)
             ctrl_bar.setGravity(Gravity.CENTER_VERTICAL)
-            cblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            cblp.topMargin = dp(6)
-            cblp.bottomMargin = dp(5)
+            ctrl_bar.setBackgroundColor(pal["strip_bg"])
+            ctrl_bar.setPadding(dp(16), dp(7), dp(16), dp(7))
 
             sel_stat_tv = TextView(activity)
             sel_stat_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
-            sel_stat_tv.setTypeface(Typeface.DEFAULT_BOLD)
-            sel_stat_tv.setTextColor(colors["subtext"])
+            sel_stat_tv.setTextColor(pal["subtext"])
             sel_stat_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
             ctrl_bar.addView(sel_stat_tv)
 
             sel_all_btn = TextView(activity)
             sel_all_btn.setText("全选当前")
-            sel_all_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+            sel_all_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             sel_all_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            sel_all_btn.setTextColor(colors["accent_deep"])
-            sel_all_btn.setPadding(dp(8), dp(3), dp(8), dp(3))
+            sel_all_btn.setTextColor(pal["accent"])
+            sel_all_btn.setPadding(dp(8), dp(2), dp(10), dp(2))
             ctrl_bar.addView(sel_all_btn)
 
             clr_all_btn = TextView(activity)
             clr_all_btn.setText("清空")
-            clr_all_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+            clr_all_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
             clr_all_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            clr_all_btn.setTextColor(colors["danger"])
-            clr_all_btn.setPadding(dp(6), dp(3), dp(2), dp(3))
+            clr_all_btn.setTextColor(pal["danger"])
+            clr_all_btn.setPadding(dp(6), dp(2), 0, dp(2))
             ctrl_bar.addView(clr_all_btn)
-            root.addView(ctrl_bar, cblp)
+            root.addView(ctrl_bar)
 
-            # Scrollable checklist with "查看 ›" preview button per topic
+            # Clean Edge-to-Edge Checklist
             list_scroll = ScrollView(activity)
             try:
                 list_scroll.setNestedScrollingEnabled(True)
@@ -1661,18 +2073,18 @@ class TopicFoldersPlugin(BasePlugin):
             def update_kw_hits():
                 kws = parse_keywords(str(kw_et.getText().toString()))
                 if not kws:
-                    kw_hit_tv.setText("提示：点右侧「查看 ›」可先进话题看内容，返回后自动回到本页面保留勾选")
-                    kw_hit_tv.setTextColor(colors["subtext"])
+                    kw_hit_tv.setText("点击右侧「查看」可先预览话题内容，返回后自动保留勾选")
+                    kw_hit_tv.setTextColor(pal["subtext"])
                 else:
                     hits = self._count_keyword_hits(topics, kws, aliases)
-                    kw_hit_tv.setText(f"✨ 当前关键词已自动命中 {hits} 个话题（新话题也会自动归类）")
-                    kw_hit_tv.setTextColor(colors["green_text"])
+                    kw_hit_tv.setText(f"关键词已自动命中 {hits} 个话题")
+                    kw_hit_tv.setTextColor(pal["accent"])
 
             def update_uncls_pill():
                 active = ed_state["only_unclassified"]
-                uncls_btn.setText("仅未分类 ✓" if active else "仅未分类")
-                uncls_btn.setBackground(make_round_bg(colors["accent"] if active else colors["card"], 9, colors["accent_deep"] if active else colors["border"], 0.8))
-                uncls_btn.setTextColor(colors["accent_text"] if active else colors["text"])
+                uncls_btn.setText("仅未分类")
+                uncls_btn.setBackground(make_round_bg(pal["accent"] if active else pal["surface"], 10))
+                uncls_btn.setTextColor(pal["accent_text"] if active else pal["text"])
 
             def get_visible_topics() -> List[Dict[str, Any]]:
                 q = ed_state["query"].strip().lower()
@@ -1694,7 +2106,7 @@ class TopicFoldersPlugin(BasePlugin):
             def render_checklist():
                 list_box.removeAllViews()
                 vis = get_visible_topics()
-                sel_stat_tv.setText(f"已手动勾选 {len(selected_ids)} 个 · 当前显示 {len(vis)} 个")
+                sel_stat_tv.setText(f"已选 {len(selected_ids)} 个 · 当前显示 {len(vis)} 个")
 
                 for t in vis:
                     tid = int(t["id"])
@@ -1705,17 +2117,8 @@ class TopicFoldersPlugin(BasePlugin):
                     row = LinearLayout(activity)
                     row.setOrientation(LinearLayout.HORIZONTAL)
                     row.setGravity(Gravity.CENTER_VERTICAL)
-                    row.setBackground(
-                        make_round_bg(
-                            colors["badge_bg"] if checked else colors["card"],
-                            10,
-                            colors["accent_deep"] if checked else colors["border"],
-                            0.9,
-                        )
-                    )
-                    row.setPadding(dp(8), dp(7), dp(8), dp(7))
-                    rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    rlp.bottomMargin = dp(6)
+                    row.setBackgroundColor(pal["selected_row"] if checked else pal["bg"])
+                    row.setPadding(dp(12), dp(10), dp(12), dp(10))
 
                     cb = CheckBox(activity)
                     cb.setChecked(checked)
@@ -1725,24 +2128,27 @@ class TopicFoldersPlugin(BasePlugin):
 
                     mid = LinearLayout(activity)
                     mid.setOrientation(LinearLayout.VERTICAL)
-                    mid.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                    mlp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+                    mlp.leftMargin = dp(4)
 
                     nm_tv = TextView(activity)
                     nm_tv.setText(f"{alias}（{t['title']}）" if alias else str(t["title"]))
-                    nm_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                    nm_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
                     nm_tv.setTypeface(Typeface.DEFAULT_BOLD)
-                    nm_tv.setTextColor(colors["text"])
-                    nm_tv.setMaxLines(1)
+                    nm_tv.setTextColor(pal["text"])
+                    nm_tv.setSingleLine(True)
+                    nm_tv.setEllipsize(TextUtils.TruncateAt.END)
                     mid.addView(nm_tv)
 
                     if preview:
                         pv_tv = TextView(activity)
                         pv_tv.setText(preview)
-                        pv_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
-                        pv_tv.setTextColor(colors["subtext"])
-                        pv_tv.setMaxLines(1)
+                        pv_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                        pv_tv.setTextColor(pal["subtext"])
+                        pv_tv.setSingleLine(True)
+                        pv_tv.setEllipsize(TextUtils.TruncateAt.END)
                         mid.addView(pv_tv)
-                    row.addView(mid)
+                    row.addView(mid, mlp)
 
                     def on_toggle(_v, i=tid):
                         if i in selected_ids:
@@ -1753,16 +2159,15 @@ class TopicFoldersPlugin(BasePlugin):
 
                     row.setOnClickListener(OnClickListener(on_toggle))
 
-                    # "查看 ›" button: save draft, jump into topic, auto-return when backing out!
                     view_btn = TextView(activity)
-                    view_btn.setText("查看 ›")
-                    view_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                    view_btn.setText("查看")
+                    view_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
                     view_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                    view_btn.setTextColor(colors["accent_deep"])
-                    view_btn.setBackground(make_round_bg(colors["bg"], 8, colors["border"], 0.8))
-                    view_btn.setPadding(dp(9), dp(6), dp(9), dp(6))
+                    view_btn.setTextColor(pal["accent"])
+                    view_btn.setBackground(make_round_bg(pal["accent_soft"], 8))
+                    view_btn.setPadding(dp(10), dp(6), dp(10), dp(6))
                     vlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    vlp.leftMargin = dp(6)
+                    vlp.leftMargin = dp(8)
 
                     def on_preview_topic(_v, item=t):
                         self._pending_editor_draft = {
@@ -1784,32 +2189,33 @@ class TopicFoldersPlugin(BasePlugin):
 
                     view_btn.setOnClickListener(OnClickListener(on_preview_topic))
                     row.addView(view_btn, vlp)
-                    list_box.addView(row, rlp)
+                    list_box.addView(row)
+                    list_box.addView(self._make_hairline(activity, pal, 48))
 
-            # Bottom Save / Delete Bar
+            # Bottom Action Bar
+            root.addView(self._make_hairline(activity, pal))
             btn_row = LinearLayout(activity)
             btn_row.setOrientation(LinearLayout.HORIZONTAL)
-            brlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            brlp.topMargin = dp(10)
+            btn_row.setPadding(dp(16), dp(10), dp(16), dp(12))
 
             if editing is not None:
                 del_btn = TextView(activity)
                 del_btn.setText("删除")
                 del_btn.setGravity(Gravity.CENTER)
-                del_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+                del_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
                 del_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                del_btn.setTextColor(colors["danger"])
-                del_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
-                del_btn.setPadding(dp(14), dp(10), dp(14), dp(10))
+                del_btn.setTextColor(pal["danger"])
+                del_btn.setBackground(make_round_bg(pal["surface"], 11))
+                del_btn.setPadding(dp(16), dp(11), dp(16), dp(11))
                 dlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                dlp.rightMargin = dp(8)
+                dlp.rightMargin = dp(10)
 
                 def on_del(_v):
                     cfg["folders"] = [f for f in folders if str(f.get("id")) != str(folder_id)]
                     self._save_store()
                     sheet.dismiss()
                     on_done()
-                    self._toast_info("已删除话题文件夹")
+                    self._toast_info("已删除文件夹")
 
                 del_btn.setOnClickListener(OnClickListener(on_del))
                 btn_row.addView(del_btn, dlp)
@@ -1817,11 +2223,11 @@ class TopicFoldersPlugin(BasePlugin):
             save_btn = TextView(activity)
             save_btn.setText("保存文件夹")
             save_btn.setGravity(Gravity.CENTER)
-            save_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+            save_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
             save_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            save_btn.setTextColor(colors["accent_text"])
-            save_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-            save_btn.setPadding(dp(14), dp(10), dp(14), dp(10))
+            save_btn.setTextColor(pal["accent_text"])
+            save_btn.setBackground(make_round_bg(pal["accent"], 11))
+            save_btn.setPadding(dp(14), dp(11), dp(14), dp(11))
             save_btn.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
 
             def on_save(_v):
@@ -1835,14 +2241,7 @@ class TopicFoldersPlugin(BasePlugin):
                     editing["keywords"] = kws
                     editing["topic_ids"] = sorted(selected_ids)
                 else:
-                    folders.append(
-                        {
-                            "id": f"f_{int(time.time() * 1000)}",
-                            "name": fname,
-                            "keywords": kws,
-                            "topic_ids": sorted(selected_ids),
-                        }
-                    )
+                    folders.append({"id": f"f_{int(time.time() * 1000)}", "name": fname, "keywords": kws, "topic_ids": sorted(selected_ids)})
                 self._pending_editor_draft = None
                 self._save_store()
                 sheet.dismiss()
@@ -1851,16 +2250,14 @@ class TopicFoldersPlugin(BasePlugin):
 
             save_btn.setOnClickListener(OnClickListener(on_save))
             btn_row.addView(save_btn)
-            root.addView(btn_row, brlp)
+            root.addView(btn_row)
 
             kw_et.addTextChangedListener(SimpleTextWatcher(lambda _s: update_kw_hits()))
             ed_search.addTextChangedListener(SimpleTextWatcher(lambda s: (ed_state.__setitem__("query", s), render_checklist())))
             uncls_btn.setOnClickListener(
                 OnClickListener(lambda _v: (ed_state.__setitem__("only_unclassified", not ed_state["only_unclassified"]), update_uncls_pill(), render_checklist()))
             )
-            sel_all_btn.setOnClickListener(
-                OnClickListener(lambda _v: (selected_ids.update(int(x["id"]) for x in get_visible_topics()), render_checklist()))
-            )
+            sel_all_btn.setOnClickListener(OnClickListener(lambda _v: (selected_ids.update(int(x["id"]) for x in get_visible_topics()), render_checklist())))
             clr_all_btn.setOnClickListener(OnClickListener(lambda _v: (selected_ids.clear(), render_checklist())))
 
             update_kw_hits()
@@ -1872,9 +2269,9 @@ class TopicFoldersPlugin(BasePlugin):
         except Exception as e:
             self._toast_error(f"编辑文件夹失败: {e}")
 
-    # ==================== Single Topic Action Sheet (Pin to Top / Folders / Alias) ====================
+    # ==================== Single Topic Action Sheet ====================
 
-    def _open_topic_action_sheet(self, activity, colors, cfg: Dict[str, Any], topic: Dict[str, Any], on_done):
+    def _open_topic_action_sheet(self, activity, pal, cfg: Dict[str, Any], topic: Dict[str, Any], on_done):
         try:
             tid = int(topic["id"])
             aliases = cfg.setdefault("aliases", {})
@@ -1887,29 +2284,59 @@ class TopicFoldersPlugin(BasePlugin):
 
             root = LinearLayout(activity)
             root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
+            root.setBackground(make_sheet_bg(pal["bg"]))
             root.setPadding(dp(16), dp(14), dp(16), dp(18))
 
             hdr = TextView(activity)
-            hdr.setText(f"管理话题：{topic['title']}")
-            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
+            hdr.setText(str(topic["title"]))
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
             hdr.setTypeface(Typeface.DEFAULT_BOLD)
-            hdr.setTextColor(colors["text"])
+            hdr.setTextColor(pal["text"])
             hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            hlp.bottomMargin = dp(10)
+            hlp.bottomMargin = dp(12)
             root.addView(hdr, hlp)
+
+            # Quick Pin / Unpin / Move to Top row
+            pin_row = LinearLayout(activity)
+            pin_row.setOrientation(LinearLayout.HORIZONTAL)
+            prlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            prlp.bottomMargin = dp(10)
+
+            pin_btn = TextView(activity)
+            pin_btn.setText("取消本地置顶" if is_pinned else "本地置顶此话题")
+            pin_btn.setGravity(Gravity.CENTER)
+            pin_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+            pin_btn.setTypeface(Typeface.DEFAULT_BOLD)
+            pin_btn.setTextColor(pal["danger"] if is_pinned else pal["accent"])
+            pin_btn.setBackground(make_round_bg(pal["surface"] if is_pinned else pal["accent_soft"], 10))
+            pin_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+            pin_btn.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+
+            def toggle_pin(_v):
+                cur = [int(x) for x in (cfg.get("pinned_ids") or [])]
+                if tid in cur:
+                    cur.remove(tid)
+                else:
+                    cur.insert(0, tid)
+                cfg["pinned_ids"] = cur
+                self._save_store()
+                sheet.dismiss()
+                on_done()
+
+            pin_btn.setOnClickListener(OnClickListener(toggle_pin))
+            pin_row.addView(pin_btn)
 
             if is_pinned:
                 top_btn = TextView(activity)
-                top_btn.setText("⬆️ 移到置顶最前面")
+                top_btn.setText("移到置顶最前")
                 top_btn.setGravity(Gravity.CENTER)
-                top_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                top_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
                 top_btn.setTypeface(Typeface.DEFAULT_BOLD)
-                top_btn.setTextColor(colors["accent_deep"])
-                top_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 0.9))
-                top_btn.setPadding(dp(10), dp(9), dp(10), dp(9))
-                tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                tblp.bottomMargin = dp(8)
+                top_btn.setTextColor(pal["accent"])
+                top_btn.setBackground(make_round_bg(pal["accent_soft"], 10))
+                top_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+                tblp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+                tblp.leftMargin = dp(8)
 
                 def move_top(_v):
                     cur = [int(x) for x in (cfg.get("pinned_ids") or []) if int(x) != tid]
@@ -1921,48 +2348,50 @@ class TopicFoldersPlugin(BasePlugin):
                     self._toast_success("已移到置顶最前面")
 
                 top_btn.setOnClickListener(OnClickListener(move_top))
-                root.addView(top_btn, tblp)
+                pin_row.addView(top_btn, tblp)
 
-            alias_et = self._make_edit_text(activity, colors, "自定义中文备注名（留空恢复原名）", str(aliases.get(str(tid), "") or ""))
+            root.addView(pin_row, prlp)
+
+            alias_et = self._make_edit_text(activity, pal, "自定义中文备注名（留空恢复原名）", str(aliases.get(str(tid), "") or ""))
             root.addView(alias_et)
 
             flbl = TextView(activity)
-            flbl.setText("所属文件夹（可多选）：")
+            flbl.setText("所属文件夹")
             flbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
             flbl.setTypeface(Typeface.DEFAULT_BOLD)
-            flbl.setTextColor(colors["subtext"])
+            flbl.setTextColor(pal["subtext"])
             flp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            flp.topMargin = dp(10)
+            flp.topMargin = dp(12)
             flp.bottomMargin = dp(4)
             root.addView(flbl, flp)
 
             checks: List[Tuple[Dict[str, Any], CheckBox]] = []
             if not folders:
                 tip = TextView(activity)
-                tip.setText("暂未创建自定义文件夹，请先点顶部「+ 新建」。")
-                tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
-                tip.setTextColor(colors["subtext"])
+                tip.setText("暂未创建自定义文件夹，请先点「+」新建。")
+                tip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+                tip.setTextColor(pal["subtext"])
                 root.addView(tip)
             else:
                 for f in folders:
                     cb = CheckBox(activity)
-                    cb.setText(f" {f.get('name')}")
+                    cb.setText(f"  {f.get('name')}")
                     cb.setChecked(tid in [int(x) for x in (f.get("topic_ids") or [])])
-                    cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
-                    cb.setTextColor(colors["text"])
+                    cb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+                    cb.setTextColor(pal["text"])
                     root.addView(cb)
                     checks.append((f, cb))
 
             save_btn = TextView(activity)
-            save_btn.setText("保存设置")
+            save_btn.setText("保存")
             save_btn.setGravity(Gravity.CENTER)
-            save_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
+            save_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14)
             save_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            save_btn.setTextColor(colors["accent_text"])
-            save_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-            save_btn.setPadding(dp(14), dp(10), dp(14), dp(10))
+            save_btn.setTextColor(pal["accent_text"])
+            save_btn.setBackground(make_round_bg(pal["accent"], 11))
+            save_btn.setPadding(dp(14), dp(11), dp(14), dp(11))
             slp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            slp.topMargin = dp(12)
+            slp.topMargin = dp(14)
 
             def on_save(_v):
                 a_txt = str(alias_et.getText().toString()).strip()
@@ -1981,7 +2410,7 @@ class TopicFoldersPlugin(BasePlugin):
                 self._save_store()
                 sheet.dismiss()
                 on_done()
-                self._toast_success("已更新话题归类与备注")
+                self._toast_success("已保存设置")
 
             save_btn.setOnClickListener(OnClickListener(on_save))
             root.addView(save_btn, slp)
@@ -1993,53 +2422,53 @@ class TopicFoldersPlugin(BasePlugin):
 
     # ==================== Export / Import Backup Sheet ====================
 
-    def _open_backup_sheet(self, activity, colors, on_done):
+    def _open_backup_sheet(self, activity, pal, on_done):
         try:
             sheet = BottomSheet(activity, True)
             configure_fullscreen_sheet(sheet)
 
             root = LinearLayout(activity)
             root.setOrientation(LinearLayout.VERTICAL)
-            root.setBackground(make_sheet_bg(colors["bg"]))
-            root.setPadding(dp(16), dp(14), dp(16), dp(18))
+            root.setBackground(make_sheet_bg(pal["bg"]))
+            root.setPadding(dp(16), dp(14), dp(16), dp(20))
 
             hdr = TextView(activity)
-            hdr.setText("📦 导出 / 导入话题夹配置（跨客户端迁移）")
-            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15)
+            hdr.setText("配置备份与迁移")
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16)
             hdr.setTypeface(Typeface.DEFAULT_BOLD)
-            hdr.setTextColor(colors["text"])
+            hdr.setTextColor(pal["text"])
             hlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            hlp.bottomMargin = dp(10)
+            hlp.bottomMargin = dp(12)
             root.addView(hdr, hlp)
 
             exp_btn = TextView(activity)
-            exp_btn.setText("一键复制导出 JSON 配置")
+            exp_btn.setText("复制导出 JSON 配置")
             exp_btn.setGravity(Gravity.CENTER)
-            exp_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+            exp_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
             exp_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            exp_btn.setTextColor(colors["accent_text"])
-            exp_btn.setBackground(make_round_bg(colors["accent"], 10, colors["accent_deep"], 0.8))
-            exp_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+            exp_btn.setTextColor(pal["accent_text"])
+            exp_btn.setBackground(make_round_bg(pal["accent"], 11))
+            exp_btn.setPadding(dp(12), dp(11), dp(12), dp(11))
             exp_btn.setOnClickListener(
                 OnClickListener(lambda _v: self._copy_to_clipboard(activity, "topic_folders", json.dumps(self._store, ensure_ascii=False)))
             )
             root.addView(exp_btn)
 
-            imp_et = self._make_edit_text(activity, colors, "粘贴导出的 JSON 文本以恢复...")
+            imp_et = self._make_edit_text(activity, pal, "粘贴导出的 JSON 文本以恢复...")
             imp_et.setSingleLine(False)
             imp_et.setMaxLines(4)
             ilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            ilp.topMargin = dp(10)
+            ilp.topMargin = dp(12)
             root.addView(imp_et, ilp)
 
             imp_btn = TextView(activity)
-            imp_btn.setText("导入并覆盖当前配置")
+            imp_btn.setText("导入并恢复配置")
             imp_btn.setGravity(Gravity.CENTER)
-            imp_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+            imp_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5)
             imp_btn.setTypeface(Typeface.DEFAULT_BOLD)
-            imp_btn.setTextColor(colors["text"])
-            imp_btn.setBackground(make_round_bg(colors["card"], 10, colors["border"], 1.0))
-            imp_btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+            imp_btn.setTextColor(pal["text"])
+            imp_btn.setBackground(make_round_bg(pal["surface"], 11))
+            imp_btn.setPadding(dp(12), dp(11), dp(12), dp(11))
             iblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             iblp.topMargin = dp(8)
 
@@ -2053,7 +2482,7 @@ class TopicFoldersPlugin(BasePlugin):
                     self._save_store()
                     sheet.dismiss()
                     on_done()
-                    self._toast_success("已成功导入话题夹配置")
+                    self._toast_success("已成功导入配置")
                 except Exception as e:
                     self._toast_error(f"导入失败: {e}")
 
