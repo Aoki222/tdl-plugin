@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.2.2"
+__version__ = "4.2.3"
 __min_version__ = "11.12.0"
 
 import json
@@ -340,6 +340,28 @@ class ChatActivityCreateHook(MethodHook):
             pass
 
 
+class ChatActivityResumeHook(MethodHook):
+    def __init__(self, plugin: "VPSTDLDownloaderPlugin"):
+        super().__init__()
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        try:
+            chat_activity = param.thisObject
+            if chat_activity is None:
+                return
+            root_view = chat_activity.getFragmentView()
+            if root_view is None:
+                return
+            self.plugin._register_chat_root(chat_activity, root_view)
+            if bool(self.plugin.get_setting("show_fab", True)):
+                self.plugin._attach_fab_to_chat(chat_activity, root_view)
+            if bool(self.plugin.get_setting("show_header_btn", True)):
+                self.plugin._attach_header_btn_to_chat(chat_activity)
+        except Exception:
+            pass
+
+
 class ChatActivitySearchHook(MethodHook):
     def __init__(self, plugin: "VPSTDLDownloaderPlugin"):
         super().__init__()
@@ -503,6 +525,12 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 m = get_method("org.telegram.ui.ChatActivity", "createView")
             if m is not None:
                 self.hook_method(m, ChatActivityCreateHook(self))
+        except Exception:
+            pass
+        try:
+            rm = get_method("org.telegram.ui.ChatActivity", "onResume")
+            if rm is not None:
+                self.hook_method(rm, ChatActivityResumeHook(self))
         except Exception:
             pass
         for mname in ("openSearchWithText", "searchMessagesInChat"):
@@ -1331,7 +1359,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     return
                 icon_id = self._resolve_drawable_id(ctx, ["msg_download", "ic_ab_other"])
                 if icon_id == 0:
-                    return
+                    icon_id = 17301586  # android.R.drawable.ic_menu_compass fallback
                 item_view = menu.addItem(998102, icon_id)
                 if item_view is None:
                     return
@@ -1340,7 +1368,6 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     if iv is not None:
                         iv.setImageBitmap(make_sunflower_bitmap(22))
                         iv.clearColorFilter()
-                        iv.setColorFilter(None)
                         iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE)
                 except Exception:
                     pass
@@ -1357,9 +1384,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 ctx = root_view.getContext()
                 if ctx is None:
                     return
+                try:
+                    if root_view.findViewWithTag("helios_fab") is not None:
+                        return
+                except Exception:
+                    pass
                 colors = get_theme_colors()
 
                 wrap = FrameLayout(ctx)
+                try:
+                    wrap.setTag("helios_fab")
+                except Exception:
+                    pass
                 lp = FrameLayout.LayoutParams(dp(52), dp(52))
                 lp.gravity = Gravity.BOTTOM | Gravity.RIGHT
                 lp.rightMargin = dp(9)
