@@ -8,18 +8,18 @@
     {
       "id": "vps_tdl_downloader",
       "name": "Helios 拾光",
-      "description": "v4.2.3 兼容 AyuGram 聊天页图标挂载（新增 onResume 钩子与幂等防护）。",
+      "description": "v4.2.4 修复 AyuGram SDK 缺少 get_method 导致 Hook 静默失效的问题，并内置图标挂载诊断。",
       "author": "Aoki222",
-      "version": "4.2.3",
+      "version": "4.2.4",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "ffcf22d95326ee533770e61c89ee2accf188625454d2fd11d28a01ecbd914ed8",
-      "size": 150989,
-      "updated_at": "2026-12-16T08:04:06Z"
+      "sha256": "d4526e96a39901e3a50d54ec43ee24e84671af3fb5b5e1971219163bdf278e28",
+      "size": 154325,
+      "updated_at": "2026-12-16T12:29:53Z"
     }
   ]
 }

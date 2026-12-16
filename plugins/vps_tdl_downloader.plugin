@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.2.3"
+__version__ = "4.2.4"
 __min_version__ = "11.12.0"
 
 import json
@@ -20,14 +20,24 @@ from client_utils import get_last_fragment, get_messages_controller, run_on_queu
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Input, Selector, Switch, Text
 
+HOOK_IMPORT_ERR = ""
 try:
     from base_plugin import MethodHook
-    from hook_utils import get_method
     HAS_HOOK_API = True
-except Exception:
+except Exception as _e:
     MethodHook = object
-    get_method = None
     HAS_HOOK_API = False
+    HOOK_IMPORT_ERR = f"MethodHook:{_e}"
+
+try:
+    from hook_utils import get_method
+except Exception:
+    get_method = None
+
+try:
+    from hook_utils import find_class
+except Exception:
+    find_class = None
 
 from java import dynamic_proxy, jarray, jfloat, jint
 from android.graphics import Bitmap, Canvas, Color, Paint, Path, PorterDuff, PorterDuffColorFilter, RectF, Typeface
@@ -413,6 +423,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._chat_roots: Dict[int, Any] = {}  # id(chat_activity) -> root_view
         self._docked_panels: Dict[int, Any] = {}  # id(chat_activity) -> docked panel FrameLayout
         self._fab_entries: List[Tuple[Any, Any]] = []
+        self._hook_diag: Dict[str, str] = {}
 
     def _toast_info(self, msg: str):
         try:
@@ -516,26 +527,70 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         except Exception:
             pass
 
+    def _resolve_java_method(self, class_name: str, method_name: str, *param_types: str):
+        if get_method is not None:
+            try:
+                m = get_method(class_name, method_name, *param_types) if param_types else get_method(class_name, method_name)
+                if m is not None:
+                    return m, "get_method"
+            except Exception:
+                pass
+        if find_class is not None:
+            try:
+                cls = find_class(class_name)
+                if cls is not None:
+                    jcls = cls.getClass() if hasattr(cls, "getClass") and not hasattr(cls, "getDeclaredMethods") else cls
+                    if hasattr(jcls, "getDeclaredMethods"):
+                        methods = jcls.getDeclaredMethods()
+                        fallback = None
+                        for m in methods:
+                            if str(m.getName()) != method_name:
+                                continue
+                            if not param_types:
+                                if len(m.getParameterTypes()) == 0:
+                                    return m, "find_class"
+                                fallback = fallback or m
+                            else:
+                                pts = [str(p.getName()) for p in m.getParameterTypes()]
+                                if tuple(pts) == tuple(param_types):
+                                    return m, "find_class"
+                                if len(pts) == len(param_types):
+                                    fallback = fallback or m
+                        if fallback is not None:
+                            return fallback, "find_class_approx"
+            except Exception as e:
+                self._hook_diag[f"resolve_{method_name}"] = f"err:{e}"
+        return None, "none"
+
     def _install_hooks(self):
-        if not HAS_HOOK_API or get_method is None:
+        self._hook_diag["api"] = f"MethodHook={HAS_HOOK_API} get_method={get_method is not None} find_class={find_class is not None} hook_fn={hasattr(self, 'hook_method')}"
+        if HOOK_IMPORT_ERR:
+            self._hook_diag["import_err"] = HOOK_IMPORT_ERR
+        if not HAS_HOOK_API or not hasattr(self, "hook_method"):
             return
         try:
-            m = get_method("org.telegram.ui.ChatActivity", "createView", "android.content.Context")
+            m, via = self._resolve_java_method("org.telegram.ui.ChatActivity", "createView", "android.content.Context")
             if m is None:
-                m = get_method("org.telegram.ui.ChatActivity", "createView")
+                m, via = self._resolve_java_method("org.telegram.ui.ChatActivity", "createView")
             if m is not None:
                 self.hook_method(m, ChatActivityCreateHook(self))
-        except Exception:
-            pass
+                self._hook_diag["createView"] = f"OK({via})"
+            else:
+                self._hook_diag["createView"] = "NOT_FOUND"
+        except Exception as e:
+            self._hook_diag["createView"] = f"ERR:{e}"
         try:
-            rm = get_method("org.telegram.ui.ChatActivity", "onResume")
+            rm, via = self._resolve_java_method("org.telegram.ui.ChatActivity", "onResume")
             if rm is not None:
                 self.hook_method(rm, ChatActivityResumeHook(self))
-        except Exception:
-            pass
+                self._hook_diag["onResume"] = f"OK({via})"
+            else:
+                self._hook_diag["onResume"] = "NOT_FOUND"
+        except Exception as e:
+            self._hook_diag["onResume"] = f"ERR:{e}"
         for mname in ("openSearchWithText", "searchMessagesInChat"):
             try:
-                sm = get_method("org.telegram.ui.ChatActivity", mname, "java.lang.String")
+                sm, _ = self._resolve_java_method("org.telegram.ui.ChatActivity", mname, "java.lang.String")
                 if sm is not None:
                     self.hook_method(sm, ChatActivitySearchHook(self))
             except Exception:
@@ -1373,8 +1428,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                     pass
                 item_view.setOnClickListener(OnClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, False)))
                 item_view.setOnLongClickListener(SimpleLongClickListener(lambda _v: self._handle_chat_entry_tap(chat_activity, True)))
-            except Exception:
-                pass
+                self._hook_diag["header"] = "OK"
+            except Exception as e:
+                self._hook_diag["header"] = f"ERR:{e}"
 
         run_on_ui_thread(_mount)
 
@@ -1521,8 +1577,9 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 if len(self._fab_entries) > 8:
                     self._fab_entries = self._fab_entries[-8:]
                 dot.setVisibility(View.VISIBLE if self.has_running_tasks else View.GONE)
-            except Exception:
-                pass
+                self._hook_diag["fab"] = "OK"
+            except Exception as e:
+                self._hook_diag["fab"] = f"ERR:{e}"
 
         run_on_ui_thread(_mount)
 
@@ -3404,5 +3461,13 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         rem_cb.setTextColor(colors["text"])
         rem_cb.setOnClickListener(OnClickListener(lambda _v: self.set_setting("remember_last", bool(rem_cb.isChecked()))))
         ui_card.addView(rem_cb)
+
+        diag_card = make_group_card("图标挂载诊断（排查用）")
+        diag_lines = [f"{k}: {v}" for k, v in self._hook_diag.items()]
+        diag_tv = TextView(ctx)
+        diag_tv.setText("\n".join(diag_lines) if diag_lines else "尚未记录到 Hook 信息")
+        diag_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+        diag_tv.setTextColor(colors["subtext"])
+        diag_card.addView(diag_tv)
 
         return box
