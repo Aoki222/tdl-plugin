@@ -26,17 +26,17 @@
       "name": "拾光话题夹",
       "description": "论坛群组话题分类与无限置顶：支持顶部下划线标签栏（原生融合）与左侧 72dp 垂直导轨（单手秒切）双布局一键切换，纯净无 Emoji 矢量图标、日夜间自适应、关键词自动归类、边看话题边分类与批量整理。",
       "author": "Aoki222",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "chats"
       ],
       "file": "plugins/topic_folders.plugin",
-      "sha256": "28d66bcd8e48148781e70689b7f1a0af0c57dc87d62cb34149468d92ca63ffaf",
-      "size": 113475,
-      "updated_at": "2026-12-16T13:50:51Z"
+      "sha256": "0bda2c5f01077ac219c82d1c9db16c82581bf14aac7fd13af1f25827422d4a3f",
+      "size": 113505,
+      "updated_at": "2026-12-16T13:59:32Z"
     }
   ],
-  "updated_at": "2026-12-16T13:50:51Z"
+  "updated_at": "2026-12-16T13:59:32Z"
 }

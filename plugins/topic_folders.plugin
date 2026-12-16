@@ -2,7 +2,7 @@ __id__ = "topic_folders"
 __name__ = "拾光话题夹"
 __description__ = "v2.0.0 旗舰视觉重构：支持 Telegram 原生顶栏（方案 A）与左侧垂直导轨（方案 D）一键切换，零 Emoji、自绘矢量图标、无限本地置顶、关键词自动归类与预览自动返回草稿。"
 __author__ = "Aoki222"
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 __min_version__ = "11.12.0"
 
 import hashlib
@@ -34,7 +34,7 @@ try:
 except Exception:
     find_class = None
 
-from java import dynamic_proxy, jarray, jfloat
+from java import dynamic_proxy, jarray, jfloat, jint
 from android.content import ClipData, ClipboardManager, Context
 from android.graphics import Bitmap, Canvas, Color, Paint, Path, RectF, Typeface
 from android.graphics.drawable import GradientDrawable
@@ -96,17 +96,17 @@ def dp(val: float) -> int:
 
 def make_round_bg(color: int, radius_dp: float, stroke_color: int = 0, stroke_dp: float = 0.0) -> GradientDrawable:
     bg = GradientDrawable()
-    bg.setColor(color)
+    bg.setColor(jint(color))
     bg.setCornerRadius(float(dp(radius_dp)))
     if stroke_dp > 0 and stroke_color != 0:
-        bg.setStroke(max(1, dp(stroke_dp)), stroke_color)
+        bg.setStroke(max(1, dp(stroke_dp)), jint(stroke_color))
     return bg
 
 
 def make_sheet_bg(color: int) -> GradientDrawable:
     r = float(dp(18))
     bg = GradientDrawable()
-    bg.setColor(color)
+    bg.setColor(jint(color))
     bg.setCornerRadii(jarray(jfloat)([r, r, r, r, 0.0, 0.0, 0.0, 0.0]))
     return bg
 
@@ -180,7 +180,7 @@ def make_vector_icon(kind: str, size_dp: float, color: int) -> Bitmap:
     bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     c = Canvas(bmp)
     p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.setColor(color)
+    p.setColor(jint(color))
     p.setStyle(Paint.Style.STROKE)
     p.setStrokeWidth(max(1.5, px * 0.085))
     p.setStrokeCap(Paint.Cap.ROUND)
