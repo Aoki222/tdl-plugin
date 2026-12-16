@@ -24,18 +24,18 @@
     {
       "id": "topic_folders",
       "name": "拾光话题夹",
-      "description": "群组话题（Forum Topics）本地无限置顶、自定义文件夹分类、关键词自动归类与秒搜跳转（对标官方 Chat Folders）。",
+      "description": "v1.1.0 默认全屏、修复上滑误退、编辑时点「查看」预览话题后返回自动恢复草稿、最新消息摘要、批量归类与文件夹排序。",
       "author": "Aoki222",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "chats"
       ],
       "file": "plugins/topic_folders.plugin",
-      "sha256": "a845027087cba73fa01a326b75807c037557585797ba70dd367a083cd3c983b0",
-      "size": 60636,
-      "updated_at": "2026-12-16T13:03:53Z"
+      "sha256": "15e25539cb5eb6b01d11ccfff7293de8840fc5707718451b772be3fad47e4398",
+      "size": 94263,
+      "updated_at": "2026-12-16T13:32:16Z"
     }
   ]
 }
