@@ -2,7 +2,7 @@ __id__ = "topic_folders"
 __name__ = "拾光话题夹"
 __description__ = "v2.1.0 全量同步与性能架构升级：支持官方接口后台全量拉取全部话题、6 层缓存秒开、首屏分页渲染与返回零卡顿，新增官方话题页「可拖动随手归类小胶囊」（跨话题记住目标分类，单击追加归入、长按切分类/置顶），保留顶部标签栏（方案 A）与左侧导轨（方案 D）双布局。"
 __author__ = "Aoki222"
-__version__ = "2.1.1"
+__version__ = "2.1.2"
 __min_version__ = "11.12.0"
 
 import hashlib
@@ -659,34 +659,58 @@ class TopicFoldersPlugin(BasePlugin):
 
     # ==================== Lifecycle & Hooks ====================
 
-    def on_plugin_load(self):
-        self._load_store()
-        self._load_topic_cache()
+    def _safe_add_menu(self, menu_type, item_id: str, text: str, icon: str, on_click, priority: int = 80):
         try:
             self.add_menu_item(
                 MenuItemData(
-                    menu_type=MenuItemType.CHAT_ACTION_MENU,
-                    text="拾光话题夹",
-                    on_click=self.on_open_from_chat,
-                    icon="msg_folders",
+                    menu_type=menu_type,
+                    item_id=item_id,
+                    text=text,
+                    icon=icon,
+                    priority=priority,
+                    on_click=on_click,
                 )
             )
-            self.add_menu_item(
-                MenuItemData(
-                    menu_type=MenuItemType.DRAWER_MENU,
-                    text="拾光话题夹",
-                    on_click=self.on_open_from_drawer,
-                    icon="msg_folders",
-                )
-            )
+            return True
         except Exception:
-            pass
+            try:
+                self.add_menu_item(
+                    MenuItemData(
+                        menu_type=menu_type,
+                        item_id=item_id,
+                        text=text,
+                        on_click=on_click,
+                    )
+                )
+                return True
+            except Exception:
+                return False
+
+    def on_plugin_load(self):
+        self._load_store()
+        self._load_topic_cache()
+        self._safe_add_menu(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            item_id="topic_folders_chat",
+            text="拾光话题夹",
+            icon="msg_folders",
+            priority=95,
+            on_click=self.on_open_from_chat,
+        )
+        self._safe_add_menu(
+            menu_type=MenuItemType.DRAWER_MENU,
+            item_id="topic_folders_drawer",
+            text="拾光话题夹",
+            icon="msg_folders",
+            priority=48,
+            on_click=self.on_open_from_drawer,
+        )
         self._install_hooks()
 
-    def _resolve_java_method(self, class_name: str, method_name: str):
+    def _resolve_java_method(self, class_name: str, method_name: str, *param_types: str):
         if get_method is not None:
             try:
-                m = get_method(class_name, method_name)
+                m = get_method(class_name, method_name, *param_types) if param_types else get_method(class_name, method_name)
                 if m is not None:
                     return m
             except Exception:
@@ -695,18 +719,28 @@ class TopicFoldersPlugin(BasePlugin):
             try:
                 cls = find_class(class_name)
                 if cls is not None:
-                    for m in cls.getDeclaredMethods():
-                        if str(m.getName()) == method_name:
-                            return m
+                    jcls = cls.getClass() if hasattr(cls, "getClass") and (not hasattr(cls, "getDeclaredMethods")) else cls
+                    if hasattr(jcls, "getDeclaredMethods"):
+                        for m in jcls.getDeclaredMethods():
+                            if str(m.getName()) != method_name:
+                                continue
+                            if not param_types and len(m.getParameterTypes()) == 0:
+                                return m
+                            if param_types:
+                                pts = [str(p.getName()) for p in m.getParameterTypes()]
+                                if tuple(pts) == tuple(param_types):
+                                    return m
             except Exception:
                 pass
         return None
 
     def _install_hooks(self):
-        if not HAS_HOOK_API:
+        if not HAS_HOOK_API or not hasattr(self, "hook_method"):
             return
         try:
-            m = self._resolve_java_method("org.telegram.ui.TopicsFragment", "createView")
+            m = self._resolve_java_method("org.telegram.ui.TopicsFragment", "createView", "android.content.Context")
+            if m is None:
+                m = self._resolve_java_method("org.telegram.ui.TopicsFragment", "createView")
             if m is not None:
                 self.hook_method(m, TopicsFragmentHook(self, is_resume=False))
         except Exception:
@@ -718,7 +752,9 @@ class TopicFoldersPlugin(BasePlugin):
         except Exception:
             pass
         try:
-            cc = self._resolve_java_method("org.telegram.ui.ChatActivity", "createView")
+            cc = self._resolve_java_method("org.telegram.ui.ChatActivity", "createView", "android.content.Context")
+            if cc is None:
+                cc = self._resolve_java_method("org.telegram.ui.ChatActivity", "createView")
             if cc is not None:
                 self.hook_method(cc, ChatActivityHook(self, is_resume=False))
         except Exception:
