@@ -2,7 +2,7 @@ __id__ = "topic_folders"
 __name__ = "拾光话题夹"
 __description__ = "v2.1.0 全量同步与性能架构升级：支持官方接口后台全量拉取全部话题、6 层缓存秒开、首屏分页渲染与返回零卡顿，新增官方话题页「可拖动随手归类小胶囊」（跨话题记住目标分类，单击追加归入、长按切分类/置顶），保留顶部标签栏（方案 A）与左侧导轨（方案 D）双布局。"
 __author__ = "Aoki222"
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 __min_version__ = "11.12.0"
 
 import hashlib
@@ -14,7 +14,11 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from android_utils import OnClickListener, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
-from client_utils import get_last_fragment, get_messages_controller, send_request
+from client_utils import get_last_fragment, get_messages_controller
+try:
+    from client_utils import send_request
+except Exception:
+    send_request = None
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch, Text
 
@@ -54,7 +58,10 @@ from android.widget import (
     TextView,
 )
 from org.telegram.messenger import AndroidUtilities, ApplicationLoader, ChatObject
-from org.telegram.tgnet import TLRPC
+try:
+    from org.telegram.tgnet import TLRPC
+except Exception:
+    TLRPC = None
 from org.telegram.ui import ChatActivity
 from org.telegram.ui.ActionBar import BottomSheet, Theme
 
@@ -93,7 +100,7 @@ AVATAR_PALETTE_DARK = [
 
 _DP_CACHE: Dict[float, int] = {}
 _PALETTE_CACHE: Dict[bool, Dict[str, int]] = {}
-_ICON_CACHE: Dict[Tuple[str, float, int], Bitmap] = {}
+_ICON_CACHE: Dict[Tuple[str, float, int], Any] = {}
 _AVATAR_COLOR_CACHE: Dict[Tuple[bool, str], Tuple[int, int]] = {}
 
 PAGE_INITIAL = 25
@@ -1111,6 +1118,10 @@ class TopicFoldersPlugin(BasePlugin):
         if not chat_id:
             if on_done:
                 run_on_ui_thread(lambda: on_done([], 0, "无效群组 ID"))
+            return
+        if send_request is None or TLRPC is None:
+            if on_done:
+                run_on_ui_thread(lambda: on_done([], 0, "当前客户端不支持底层 RPC 同步接口"))
             return
         if chat_id in self._syncing_chats:
             return
