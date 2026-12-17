@@ -26,17 +26,17 @@
       "name": "拾光话题夹",
       "description": "论坛群组话题分类与无限置顶：支持官方接口后台全量拉取全部话题与 6 层缓存秒开、首屏分页防卡顿，新增官方话题页「可拖动随手归类悬浮小胶囊」（跨话题记住目标分类，单击追加归入、长按切分类/置顶），保留顶部标签栏（方案 A）与左侧导轨（方案 D）双布局及高度自由调节。",
       "author": "Aoki222",
-      "version": "2.1.2",
+      "version": "2.1.3",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "chats"
       ],
       "file": "plugins/topic_folders.plugin",
-      "sha256": "83e428edb6c617c46ac1dbce1acea76ed301bdba92e9d240ec332af11ac273c9",
-      "size": 180130,
-      "updated_at": "2026-12-17T04:40:33Z"
+      "sha256": "4e5b9e5d0721e3c534baa22a70f62c5283c372de77560aa6f576f809c3704f48",
+      "size": 181139,
+      "updated_at": "2026-12-17T04:49:14Z"
     }
   ],
-  "updated_at": "2026-12-17T04:40:33Z"
+  "updated_at": "2026-12-17T04:49:14Z"
 }

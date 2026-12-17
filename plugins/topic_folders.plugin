@@ -2,7 +2,7 @@ __id__ = "topic_folders"
 __name__ = "拾光话题夹"
 __description__ = "v2.1.0 全量同步与性能架构升级：支持官方接口后台全量拉取全部话题、6 层缓存秒开、首屏分页渲染与返回零卡顿，新增官方话题页「可拖动随手归类小胶囊」（跨话题记住目标分类，单击追加归入、长按切分类/置顶），保留顶部标签栏（方案 A）与左侧导轨（方案 D）双布局。"
 __author__ = "Aoki222"
-__version__ = "2.1.2"
+__version__ = "2.1.3"
 __min_version__ = "11.12.0"
 
 import hashlib
@@ -640,6 +640,27 @@ class TopicFoldersPlugin(BasePlugin):
             cfg.setdefault("aliases", {})
             cfg.setdefault("quick_target_folder_id", "")
         return cfg
+
+    def _get_global_pref(self, key: str, default: Any = None) -> Any:
+        prefs = self._store.get("prefs")
+        if isinstance(prefs, dict) and key in prefs:
+            return prefs[key]
+        try:
+            v = self.get_setting(key, default)
+            if v is not None:
+                return v
+        except Exception:
+            pass
+        return default
+
+    def _set_global_pref(self, key: str, val: Any):
+        prefs = self._store.setdefault("prefs", {})
+        prefs[key] = val
+        self._save_store()
+        try:
+            self.set_setting(key, val)
+        except Exception:
+            pass
 
     def _get_layout_mode(self) -> str:
         try:
@@ -1488,10 +1509,10 @@ class TopicFoldersPlugin(BasePlugin):
 
                 wrap.addView(pill)
 
-                # Restore saved drag offset
+                # Restore saved drag offset (global across all groups & restarts)
                 try:
-                    stx = float(self.get_setting("quick_pill_tx", 0.0) or 0.0)
-                    sty = float(self.get_setting("quick_pill_ty", 0.0) or 0.0)
+                    stx = float(self._get_global_pref("quick_pill_tx", 0.0) or 0.0)
+                    sty = float(self._get_global_pref("quick_pill_ty", 0.0) or 0.0)
                     wrap.setTranslationX(stx)
                     wrap.setTranslationY(sty)
                 except Exception:
@@ -1633,8 +1654,8 @@ class TopicFoldersPlugin(BasePlugin):
                             except Exception:
                                 wrap.setTranslationX(float(snap_tx))
                             try:
-                                self.set_setting("quick_pill_tx", float(snap_tx))
-                                self.set_setting("quick_pill_ty", float(cur_ty))
+                                self._set_global_pref("quick_pill_tx", float(snap_tx))
+                                self._set_global_pref("quick_pill_ty", float(cur_ty))
                             except Exception:
                                 pass
                         else:
@@ -2095,7 +2116,7 @@ class TopicFoldersPlugin(BasePlugin):
 
                 screen_h, min_h, max_h = compute_safe_sheet_bounds(activity)
                 try:
-                    saved_pct = int(self.get_setting("sheet_height_pct", 84) or 84)
+                    saved_pct = int(self._get_global_pref("sheet_height_pct", 84) or 84)
                 except Exception:
                     saved_pct = 84
                 panel_h = max(min_h, min(max_h, int(screen_h * saved_pct / 100.0)))
@@ -2111,11 +2132,13 @@ class TopicFoldersPlugin(BasePlugin):
                     if lp_now is not None:
                         lp_now.height = clamped
                         shell.setLayoutParams(lp_now)
-                        shell.requestLayout()
+                    else:
+                        shell.setLayoutParams(FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, clamped))
+                    shell.requestLayout()
                     if persist:
                         try:
                             pct = max(36, min(95, int(round(clamped * 100.0 / float(screen_h)))))
-                            self.set_setting("sheet_height_pct", pct)
+                            self._set_global_pref("sheet_height_pct", pct)
                         except Exception:
                             pass
 
@@ -3145,6 +3168,8 @@ class TopicFoldersPlugin(BasePlugin):
                 rebuild_shell()
                 sheet.setCustomView(shell)
                 sheet.show()
+                # Re-apply exact saved height AFTER BottomSheet.setCustomView (which resets LP to WRAP_CONTENT)
+                apply_sheet_height(panel_h, persist=False)
 
                 if resume_draft is not None:
                     launch_editor(resume_draft.get("folder_id"), draft_override=resume_draft)
