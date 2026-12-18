@@ -2,7 +2,7 @@ __id__ = "vps_tdl_downloader"
 __name__ = "Helios 拾光"
 __description__ = "嵌入式可调高度分屏工作台 + 纯官方 TL_messages_search 条单预览联动跳转 + 原生多选接管 + 按频道记忆配置。"
 __author__ = "aoki"
-__version__ = "4.2.4"
+__version__ = "4.3.0"
 __min_version__ = "11.12.0"
 
 import json
@@ -424,6 +424,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._docked_panels: Dict[int, Any] = {}  # id(chat_activity) -> docked panel FrameLayout
         self._fab_entries: List[Tuple[Any, Any]] = []
         self._hook_diag: Dict[str, str] = {}
+        self._cached_subs: Optional[List[Dict[str, Any]]] = None
+        self._cached_tasks: Optional[List[Dict[str, Any]]] = None
 
     def _toast_info(self, msg: str):
         try:
@@ -883,6 +885,29 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         self._save_json_list("cache_tags_json", merge_unique(clean, self._get_cached_tags())[:60])
         run_on_queue(lambda: self._try_api_silent("POST", "/api/tags", {"tags": clean}))
 
+    def _get_cached_subscriptions(self) -> List[Dict[str, Any]]:
+        if isinstance(self._cached_subs, list):
+            return list(self._cached_subs)
+        try:
+            raw = str(self.get_setting("cache_subscriptions_json", "[]") or "[]")
+            arr = json.loads(raw)
+            if isinstance(arr, list):
+                self._cached_subs = [x for x in arr if isinstance(x, dict)]
+                return list(self._cached_subs)
+        except Exception:
+            pass
+        self._cached_subs = []
+        return []
+
+    def _save_cached_subscriptions(self, subs: List[Dict[str, Any]]):
+        clean = [x for x in (subs or []) if isinstance(x, dict)]
+        self._cached_subs = list(clean)
+        try:
+            self.set_setting("cache_subscriptions_json", json.dumps(clean, ensure_ascii=False))
+            self._backup_settings_to_disk()
+        except Exception:
+            pass
+
     def _sync_libraries_async(self, on_done=None):
         def worker():
             changed = False
@@ -924,8 +949,17 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             try:
                 q_res, _ = self._api_request("GET", "/api/tasks")
                 tasks = q_res.get("tasks") or []
+                self._cached_tasks = list(tasks)
                 self.has_running_tasks = any(t.get("status") in ("running", "pending") for t in tasks)
                 self._refresh_fab_dots()
+            except Exception:
+                pass
+            try:
+                s_res, _ = self._api_request("GET", "/api/subscriptions")
+                remote_subs = s_res.get("subscriptions") or []
+                if isinstance(remote_subs, list) and remote_subs != self._get_cached_subscriptions():
+                    self._save_cached_subscriptions(remote_subs)
+                    changed = True
             except Exception:
                 pass
             if on_done is not None:
@@ -2326,6 +2360,8 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 )
             elif idx == 1:
                 content_host.addView(self._build_tab_queue(ctx, colors, route_badge))
+            elif idx == 2:
+                content_host.addView(self._build_tab_watch(ctx, colors, route_badge, chat_id, chat_title, slug))
             else:
                 content_host.addView(self._build_tab_settings(ctx, colors, route_badge))
 
@@ -2337,7 +2373,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
             tab_bar.setPadding(dp(3), dp(3), dp(3), dp(3))
             tblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             tblp.bottomMargin = dp(8)
-            for i, lbl in enumerate(["搜索", "队列", "设置"]):
+            for i, lbl in enumerate(["搜索", "队列", "追更", "设置"]):
                 tv = TextView(ctx)
                 tv.setText(lbl)
                 tv.setGravity(Gravity.CENTER)
@@ -2456,7 +2492,7 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 tblp.rightMargin = dp(8)
 
                 tab_views = []
-                for lbl in ["搜索", "队列", "设置"]:
+                for lbl in ["搜索", "队列", "追更", "设置"]:
                     tv = TextView(ctx)
                     tv.setText(lbl)
                     tv.setGravity(Gravity.CENTER)
@@ -2837,6 +2873,18 @@ class VPSTDLDownloaderPlugin(BasePlugin):
         footer_info.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
         footer_bar.addView(footer_info)
 
+        watch_cta = TextView(ctx)
+        watch_cta.setText("订阅追更")
+        watch_cta.setGravity(Gravity.CENTER)
+        watch_cta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        watch_cta.setTypeface(Typeface.DEFAULT_BOLD)
+        watch_cta.setTextColor(colors["accent_deep"])
+        watch_cta.setBackground(make_round_bg(colors["accent_soft"], 11, colors["accent"], 0.8))
+        watch_cta.setPadding(dp(12), dp(10), dp(12), dp(10))
+        wclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        wclp.rightMargin = dp(8)
+        footer_bar.addView(watch_cta, wclp)
+
         cta = TextView(ctx)
         cta.setText("开始下载")
         cta.setGravity(Gravity.CENTER)
@@ -3100,6 +3148,46 @@ class VPSTDLDownloaderPlugin(BasePlugin):
                 close_fn()
                 self._submit_full_channel_download(chat_id, target_cnt, clean_folder, clean_tags, state["media_type"], dedup_val, order_val)
 
+        def on_watch_subscribe_click(_v):
+            q_now = str(kw_input.getText().toString()).strip()
+            if not q_now:
+                self._toast_error("请先输入要监听的关键词或 #标签")
+                return
+            if not chat_id:
+                self._toast_error("请先进入目标频道后再订阅追更")
+                return
+            folder_now, tags_now = get_folder_and_tags()
+            payload = {
+                "chat_id": int(chat_id),
+                "chat_title": chat_title or str(chat_id),
+                "slug": slug or "",
+                "query": q_now,
+                "media_type": state["media_type"],
+                "folder": sanitize_folder_name(folder_now),
+                "tags": [sanitize_tag(t) for t in tags_now if sanitize_tag(t)],
+                "interval_min": 30,
+                "last_msg_id": 0,
+                "enabled": True,
+            }
+            watch_cta.setText("订阅中...")
+
+            def _sub_worker():
+                try:
+                    res, _ = self._api_request("POST", "/api/subscriptions", payload)
+                    sub = res.get("subscription")
+                    if isinstance(sub, dict):
+                        cur_subs = self._get_cached_subscriptions()
+                        cur_subs.insert(0, sub)
+                        self._save_cached_subscriptions(cur_subs)
+                    run_on_ui_thread(lambda: watch_cta.setText("已订阅 ✓"))
+                    self._toast_success(f"已订阅「{q_now}」追更（每 30 分钟自动监测新视频）")
+                except Exception as e:
+                    run_on_ui_thread(lambda: watch_cta.setText("订阅追更"))
+                    self._toast_error(f"订阅失败: {e}")
+
+            run_on_queue(_sub_worker)
+
+        watch_cta.setOnClickListener(OnClickListener(on_watch_subscribe_click))
         cta.setOnClickListener(OnClickListener(on_download_click))
         if footer_host is not None:
             footer_host.removeAllViews()
@@ -3316,7 +3404,376 @@ class VPSTDLDownloaderPlugin(BasePlugin):
 
         run_on_queue(worker)
 
-    # ==================== Tab 3: Settings & Persistence ====================
+    # ==================== Tab 3: Channel Tag Watchlist (SWR Cached) ====================
+
+    def _build_tab_watch(self, ctx, colors, route_badge, chat_id: int, chat_title: str, slug: str):
+        box = LinearLayout(ctx)
+        box.setOrientation(LinearLayout.VERTICAL)
+
+        # Quick-Add Subscription Card (for current channel)
+        if chat_id:
+            preset = self._get_channel_preset(chat_id)
+            default_folder = str((preset or {}).get("folder") or self.get_setting("last_folder", "default") or "default")
+            default_mt = str((preset or {}).get("media_type") or "video")
+
+            add_card = LinearLayout(ctx)
+            add_card.setOrientation(LinearLayout.VERTICAL)
+            add_card.setBackground(make_round_bg(colors["card"], 12, colors["border"], 0.9))
+            add_card.setPadding(dp(12), dp(10), dp(12), dp(10))
+            aclp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            aclp.bottomMargin = dp(10)
+
+            ahdr = TextView(ctx)
+            ahdr.setText(f"新建监听 · {chat_title or chat_id}")
+            ahdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5)
+            ahdr.setTypeface(Typeface.DEFAULT_BOLD)
+            ahdr.setTextColor(colors["text"])
+            ahdr.setSingleLine(True)
+            ahdr.setEllipsize(TextUtils.TruncateAt.END)
+            ahlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            ahlp.bottomMargin = dp(7)
+            add_card.addView(ahdr, ahlp)
+
+            q_et = self._make_edit_text(ctx, colors, "监听关键词或 #标签（多个用逗号分隔）", "")
+            add_card.addView(q_et)
+
+            row2 = LinearLayout(ctx)
+            row2.setOrientation(LinearLayout.HORIZONTAL)
+            row2.setGravity(Gravity.CENTER_VERTICAL)
+            r2lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            r2lp.topMargin = dp(7)
+
+            f_et = self._make_edit_text(ctx, colors, "保存目录", default_folder)
+            f_et.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+            row2.addView(f_et)
+
+            iv_opts = [15, 30, 60, 180]
+            iv_state = {"idx": 1}  # default 30 min
+            iv_btn = TextView(ctx)
+            iv_btn.setText("每 30 分")
+            iv_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+            iv_btn.setTypeface(Typeface.DEFAULT_BOLD)
+            iv_btn.setTextColor(colors["accent_deep"])
+            iv_btn.setBackground(make_round_bg(colors["accent_soft"], 9, colors["accent"], 0.7))
+            iv_btn.setPadding(dp(10), dp(8), dp(10), dp(8))
+            ivlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            ivlp.leftMargin = dp(6)
+
+            def cycle_iv(_v):
+                iv_state["idx"] = (iv_state["idx"] + 1) % len(iv_opts)
+                iv_btn.setText(f"每 {iv_opts[iv_state['idx']]} 分")
+
+            iv_btn.setOnClickListener(OnClickListener(cycle_iv))
+            row2.addView(iv_btn, ivlp)
+
+            add_btn = TextView(ctx)
+            add_btn.setText("添加监听")
+            add_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+            add_btn.setTypeface(Typeface.DEFAULT_BOLD)
+            add_btn.setTextColor(colors["accent_text"])
+            add_btn.setBackground(make_round_bg(colors["accent"], 9, colors["accent_deep"], 0.8))
+            add_btn.setPadding(dp(12), dp(8), dp(12), dp(8))
+            ablp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            ablp.leftMargin = dp(6)
+            row2.addView(add_btn, ablp)
+            add_card.addView(row2, r2lp)
+
+            hint_tv = TextView(ctx)
+            hint_tv.setText("默认从当前最新消息开始追踪，仅自动下载后续新更新并去重")
+            hint_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+            hint_tv.setTextColor(colors["subtext"])
+            htlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            htlp.topMargin = dp(6)
+            add_card.addView(hint_tv, htlp)
+            box.addView(add_card, aclp)
+
+        # Toolbar: status + Check All + Refresh
+        bar = LinearLayout(ctx)
+        bar.setOrientation(LinearLayout.HORIZONTAL)
+        bar.setGravity(Gravity.CENTER_VERTICAL)
+        status_tv = TextView(ctx)
+        status_tv.setText("正在同步追更列表...")
+        status_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5)
+        status_tv.setTextColor(colors["subtext"])
+        status_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+        bar.addView(status_tv)
+
+        chk_all_btn = TextView(ctx)
+        chk_all_btn.setText("全部查更")
+        chk_all_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        chk_all_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        chk_all_btn.setTextColor(colors["accent_deep"])
+        chk_all_btn.setPadding(dp(8), dp(4), dp(8), dp(4))
+        bar.addView(chk_all_btn)
+
+        ref_btn = TextView(ctx)
+        ref_btn.setText("刷新")
+        ref_btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+        ref_btn.setTypeface(Typeface.DEFAULT_BOLD)
+        ref_btn.setTextColor(colors["subtext"])
+        ref_btn.setPadding(dp(6), dp(4), dp(2), dp(4))
+        bar.addView(ref_btn)
+        box.addView(bar)
+
+        list_box = LinearLayout(ctx)
+        list_box.setOrientation(LinearLayout.VERTICAL)
+        lblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lblp.topMargin = dp(8)
+        box.addView(list_box, lblp)
+
+        def fmt_ts(ts_val: int) -> str:
+            if not ts_val or ts_val <= 0:
+                return "待首次巡检"
+            try:
+                return time.strftime("%m-%d %H:%M", time.localtime(int(ts_val)))
+            except Exception:
+                return ""
+
+        def render_subs(subs: List[Dict[str, Any]], from_cache: bool = False):
+            list_box.removeAllViews()
+            en_cnt = sum(1 for s in subs if s.get("enabled", True))
+            tag_lbl = "缓存" if from_cache else self.last_route_label
+            status_tv.setText(f"共 {len(subs)} 条规则 · {en_cnt} 条监听中 · {tag_lbl}")
+            if not subs:
+                emp = TextView(ctx)
+                emp.setText("还没有任何频道监听规则。\n可在上方添加，或在「搜索」页搜完 #标签 后点「订阅追更」。")
+                emp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12)
+                emp.setTextColor(colors["subtext"])
+                emp.setPadding(dp(4), dp(14), dp(4), dp(14))
+                list_box.addView(emp)
+                return
+
+            for sub in subs:
+                sid = str(sub.get("id") or "")
+                enabled = bool(sub.get("enabled", True))
+                ctitle = str(sub.get("chat_title") or sub.get("chat_id") or "频道")
+                query = str(sub.get("query") or "")
+                folder = str(sub.get("folder") or "default")
+                iv_m = int(sub.get("interval_min") or 30)
+                total_hits = int(sub.get("total_hits") or 0)
+                last_chk = fmt_ts(int(sub.get("last_check_at") or 0))
+                last_err = str(sub.get("last_error") or "").strip()
+
+                card = LinearLayout(ctx)
+                card.setOrientation(LinearLayout.VERTICAL)
+                card.setBackground(make_round_bg(colors["card"], 12, colors["border"], 0.9))
+                card.setPadding(dp(12), dp(10), dp(12), dp(10))
+                clp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                clp.bottomMargin = dp(8)
+
+                top_r = LinearLayout(ctx)
+                top_r.setOrientation(LinearLayout.HORIZONTAL)
+                top_r.setGravity(Gravity.CENTER_VERTICAL)
+
+                t_tv = TextView(ctx)
+                t_tv.setText(f"{ctitle}  ·  {query}")
+                t_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13)
+                t_tv.setTypeface(Typeface.DEFAULT_BOLD)
+                t_tv.setTextColor(colors["text"])
+                t_tv.setSingleLine(True)
+                t_tv.setEllipsize(TextUtils.TruncateAt.END)
+                t_tv.setLayoutParams(LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0))
+                top_r.addView(t_tv)
+
+                st_pill = TextView(ctx)
+                st_pill.setText("监听中" if enabled else "已暂停")
+                st_pill.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10)
+                st_pill.setTypeface(Typeface.DEFAULT_BOLD)
+                st_pill.setTextColor(colors["green_text"] if enabled else colors["subtext"])
+                st_pill.setBackground(make_round_bg(colors["green_bg"] if enabled else colors["track"], 7))
+                st_pill.setPadding(dp(7), dp(2), dp(7), dp(2))
+                top_r.addView(st_pill)
+                card.addView(top_r)
+
+                meta_tv = TextView(ctx)
+                meta_tv.setText(f"目录: {folder} · 每 {iv_m} 分 · 已自动捕获 {total_hits} 条 · {last_chk}")
+                meta_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                meta_tv.setTextColor(colors["subtext"])
+                mlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                mlp.topMargin = dp(4)
+                card.addView(meta_tv, mlp)
+
+                if last_err:
+                    err_tv = TextView(ctx)
+                    err_tv.setText(f"最近异常: {last_err}")
+                    err_tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5)
+                    err_tv.setTextColor(colors["danger"])
+                    elp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    elp.topMargin = dp(3)
+                    card.addView(err_tv, elp)
+
+                act_r = LinearLayout(ctx)
+                act_r.setOrientation(LinearLayout.HORIZONTAL)
+                act_r.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL)
+                arlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                arlp.topMargin = dp(8)
+
+                def add_act(lbl_txt: str, fg_c: int, bg_c: int, on_tap):
+                    b = TextView(ctx)
+                    b.setText(lbl_txt)
+                    b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11)
+                    b.setTypeface(Typeface.DEFAULT_BOLD)
+                    b.setTextColor(fg_c)
+                    b.setBackground(make_round_bg(bg_c, 8))
+                    b.setPadding(dp(10), dp(5), dp(10), dp(5))
+                    blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    blp.leftMargin = dp(6)
+                    b.setOnClickListener(OnClickListener(on_tap))
+                    act_r.addView(b, blp)
+
+                def do_check_one(_v, sub_id=sid, q_lbl=query):
+                    self._toast_info(f"正在检查「{q_lbl}」新更新...")
+
+                    def _w():
+                        try:
+                            r, _ = self._api_request("POST", f"/api/subscriptions/{sub_id}/check", read_timeout=90.0)
+                            res_obj = r.get("result") or {}
+                            if res_obj.get("error"):
+                                self._toast_error(f"检查失败: {res_obj.get('error')}")
+                            elif res_obj.get("initialized"):
+                                self._toast_success("已锁定当前最新消息起点，后续新更新将自动下载")
+                            elif int(res_obj.get("enqueued") or 0) > 0:
+                                self._toast_success(f"发现 {res_obj.get('enqueued')} 条新视频，已自动加入下载队列")
+                            else:
+                                self._toast_info("暂无新更新")
+                            load_subs(force_toast=False)
+                        except Exception as e:
+                            self._toast_error(f"检查失败: {e}")
+
+                    run_on_queue(_w)
+
+                def do_toggle(_v, sub_id=sid, cur_en=enabled):
+                    # Optimistic local cache update for instant feel
+                    cur = self._get_cached_subscriptions()
+                    for x in cur:
+                        if str(x.get("id")) == sub_id:
+                            x["enabled"] = not cur_en
+                    self._save_cached_subscriptions(cur)
+                    render_subs(cur, from_cache=True)
+
+                    def _w():
+                        try:
+                            self._api_request("PATCH", f"/api/subscriptions/{sub_id}", {"enabled": not cur_en})
+                            load_subs(force_toast=False)
+                        except Exception as e:
+                            self._toast_error(f"切换失败: {e}")
+                            load_subs(force_toast=False)
+
+                    run_on_queue(_w)
+
+                def do_delete(_v, sub_id=sid):
+                    # Optimistic local removal
+                    cur = [x for x in self._get_cached_subscriptions() if str(x.get("id")) != sub_id]
+                    self._save_cached_subscriptions(cur)
+                    render_subs(cur, from_cache=True)
+
+                    def _w():
+                        try:
+                            self._api_request("DELETE", f"/api/subscriptions/{sub_id}")
+                            self._toast_info("已删除监听规则")
+                            load_subs(force_toast=False)
+                        except Exception as e:
+                            self._toast_error(f"删除失败: {e}")
+                            load_subs(force_toast=False)
+
+                    run_on_queue(_w)
+
+                add_act("立即查更", colors["accent_deep"], colors["accent_soft"], do_check_one)
+                add_act("暂停" if enabled else "恢复", colors["text"], colors["track"], do_toggle)
+                add_act("删除", colors["danger"], colors["track"], do_delete)
+                card.addView(act_r, arlp)
+                list_box.addView(card, clp)
+
+        def load_subs(force_toast: bool = False):
+            def _w():
+                try:
+                    data, route = self._api_request("GET", "/api/subscriptions")
+                    subs = data.get("subscriptions") or []
+                    self._save_cached_subscriptions(subs)
+
+                    def _ui():
+                        route_badge.setText(f"● {route}")
+                        render_subs(subs, from_cache=False)
+
+                    run_on_ui_thread(_ui)
+                    if force_toast:
+                        self._toast_info(f"已刷新，共 {len(subs)} 条监听规则")
+                except Exception as e:
+                    run_on_ui_thread(lambda: status_tv.setText(f"同步失败（显示本地缓存）: {e}"))
+
+            run_on_queue(_w)
+
+        if chat_id:
+            def on_add_click(_v):
+                q_val = str(q_et.getText().toString()).strip()
+                if not q_val:
+                    self._toast_error("请输入要监听的关键词或 #标签")
+                    return
+                f_val = sanitize_folder_name(str(f_et.getText().toString()).strip() or default_folder)
+                payload = {
+                    "chat_id": int(chat_id),
+                    "chat_title": chat_title or str(chat_id),
+                    "slug": slug or "",
+                    "query": q_val,
+                    "media_type": default_mt,
+                    "folder": f_val,
+                    "tags": [],
+                    "interval_min": iv_opts[iv_state["idx"]],
+                    "last_msg_id": 0,
+                    "enabled": True,
+                }
+                add_btn.setText("添加中...")
+
+                def _w():
+                    try:
+                        res, _ = self._api_request("POST", "/api/subscriptions", payload)
+                        sub = res.get("subscription")
+                        if isinstance(sub, dict):
+                            cur = self._get_cached_subscriptions()
+                            cur.insert(0, sub)
+                            self._save_cached_subscriptions(cur)
+                            run_on_ui_thread(lambda: (q_et.setText(""), add_btn.setText("添加监听"), render_subs(cur, from_cache=False)))
+                        else:
+                            run_on_ui_thread(lambda: add_btn.setText("添加监听"))
+                            load_subs(force_toast=False)
+                        self._toast_success(f"已添加「{q_val}」自动追更")
+                    except Exception as e:
+                        run_on_ui_thread(lambda: add_btn.setText("添加监听"))
+                        self._toast_error(f"添加失败: {e}")
+
+                run_on_queue(_w)
+
+            add_btn.setOnClickListener(OnClickListener(on_add_click))
+
+        def on_check_all(_v):
+            self._toast_info("正在后台巡检全部监听规则...")
+
+            def _w():
+                try:
+                    res, _ = self._api_request("POST", "/api/subscriptions/check-all", read_timeout=120.0)
+                    arr = res.get("results") or []
+                    enq = sum(int(x.get("enqueued") or 0) for x in arr)
+                    if enq > 0:
+                        self._toast_success(f"巡检完成，共捕获 {enq} 条新视频并加入队列")
+                    else:
+                        self._toast_info("巡检完成，暂无新更新")
+                    load_subs(force_toast=False)
+                except Exception as e:
+                    self._toast_error(f"全部查更失败: {e}")
+
+            run_on_queue(_w)
+
+        chk_all_btn.setOnClickListener(OnClickListener(on_check_all))
+        ref_btn.setOnClickListener(OnClickListener(lambda _v: load_subs(force_toast=True)))
+
+        # SWR: 0ms instant render from local/memory cache, then silent background refresh!
+        cached_now = self._get_cached_subscriptions()
+        if cached_now:
+            render_subs(cached_now, from_cache=True)
+        load_subs(force_toast=False)
+        return box
+
+    # ==================== Tab 4: Settings & Persistence ====================
 
     def _build_tab_settings(self, ctx, colors, route_badge):
         box = LinearLayout(ctx)

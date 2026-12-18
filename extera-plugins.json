@@ -10,16 +10,16 @@
       "name": "Helios 拾光",
       "description": "v4.2.4 修复 AyuGram SDK 缺少 get_method 导致 Hook 静默失效的问题，并内置图标挂载诊断。",
       "author": "Aoki222",
-      "version": "4.2.4",
+      "version": "4.3.0",
       "app_version": ">=11.12.0",
       "category": [
         "tools",
         "media"
       ],
       "file": "plugins/vps_tdl_downloader.plugin",
-      "sha256": "d4526e96a39901e3a50d54ec43ee24e84671af3fb5b5e1971219163bdf278e28",
-      "size": 154325,
-      "updated_at": "2026-12-16T12:29:53Z"
+      "sha256": "800b72b8a51ce641bddae3bdee26734dadcf11535427e2f139a8dfaceb2ca909",
+      "size": 177115,
+      "updated_at": "2026-12-18T08:46:15Z"
     },
     {
       "id": "topic_folders",
@@ -38,5 +38,5 @@
       "updated_at": "2026-12-17T04:49:14Z"
     }
   ],
-  "updated_at": "2026-12-17T04:49:14Z"
+  "updated_at": "2026-12-18T08:46:15Z"
 }
